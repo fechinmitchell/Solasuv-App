@@ -1,0 +1,15 @@
+[Unit]
+Description=Solasuv candling rig
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=solasuv
+WorkingDirectory=/home/solasuv/solasuv-app
+ExecStart=/usr/bin/python3 /home/solasuv/solasuv-app/app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
