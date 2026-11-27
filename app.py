@@ -53,6 +53,11 @@ def init_db():
             egg_id TEXT PRIMARY KEY, outcome TEXT, hatch_date TEXT, sex TEXT,
             breakout_confirmed INTEGER, notes TEXT, recorded_at TEXT);
         """)
+        # Additive migrations: only ever ADD columns, never drop or rewrite rows.
+        have = {r["name"] for r in con.execute("PRAGMA table_info(images)")}
+        for col, typ in (("exposure_us", "INTEGER"), ("analogue_gain", "REAL")):
+            if col not in have:
+                con.execute(f"ALTER TABLE images ADD COLUMN {col} {typ}")
 init_db()
 
 def clean_id(s):
@@ -80,6 +85,10 @@ def incubation_day(set_date):
 red   = LED(RED_PIN)
 green = LED(GREEN_PIN)
 red.off(); green.off()
+
+# Lighting modes captured at every angle. Order is fixed so runs stay comparable.
+# Filenames are a<angle>_<mode>.jpg and the mode is stored in images.light.
+LIGHT_MODES = (("green", (green,)), ("red", (red,)), ("mixed", (green, red)))
 
 pins = [OutputDevice(p) for p in STEP_PINS]
 SEQ = [[1,0,0,0],[1,1,0,0],[0,1,0,0],[0,1,1,0],
@@ -176,7 +185,7 @@ INDEX = HEAD + """
   <label>Your call on this egg</label>
   <select name="human_call">{% for c in calls %}<option value="{{ c }}">{{ c or '- not sure yet -' }}</option>{% endfor %}</select>
   <button class="primary">Capture</button>
-  <div class="muted">Green shot then red shot at every angle. Incubation day is worked out from the set date.</div>
+  <div class="muted">Green, red, then both lights together at every angle. Incubation day is worked out from the set date.</div>
  </form></div>
 
 <div class="card"><h2>Test hardware</h2>
@@ -419,17 +428,26 @@ def capture():
         gap = STEPS_PER_REV // angles
         try:
             for a in range(angles):
-                for colour, led in (("green", green), ("red", red)):
-                    led.on(); sleep(LED_SETTLE)
-                    fname = f"a{a}_{colour}.jpg"
-                    picam2.capture_file(os.path.join(run_dir, fname))
-                    led.off()
+                for mode, leds in LIGHT_MODES:
+                    for led in leds:
+                        led.on()
+                    sleep(LED_SETTLE)
+                    fname = f"a{a}_{mode}.jpg"
+                    req = picam2.capture_request()
+                    try:
+                        req.save("main", os.path.join(run_dir, fname))
+                        meta = req.get_metadata()
+                    finally:
+                        req.release()
+                    red.off(); green.off()
                     with db() as con:
                         con.execute("""INSERT INTO images
-                            (run_id,egg_id,angle,light,filename,captured_at)
-                            VALUES (?,?,?,?,?,?)""",
-                            (run_id, egg_id, a, colour, fname,
-                             datetime.now().isoformat(timespec="seconds")))
+                            (run_id,egg_id,angle,light,filename,captured_at,
+                             exposure_us,analogue_gain)
+                            VALUES (?,?,?,?,?,?,?,?)""",
+                            (run_id, egg_id, a, mode, fname,
+                             datetime.now().isoformat(timespec="seconds"),
+                             meta.get("ExposureTime"), meta.get("AnalogueGain")))
                 if a < angles - 1:
                     rotate(gap, 1)
             if angles > 1:
@@ -465,13 +483,15 @@ def export_csv():
     w.writerow(["egg_id","batch","breed","source","shell_colour","set_date","fresh_weight_g",
                 "run_id","captured_at","incubation_day","human_call","run_weight_g",
                 "angle","light","image_file",
-                "outcome","hatch_date","sex","breakout_confirmed"])
+                "outcome","hatch_date","sex","breakout_confirmed",
+                "exposure_us","analogue_gain"])
     with db() as con:
         rows = con.execute("""
             SELECT e.egg_id,e.batch,e.breed,e.source,e.shell_colour,e.set_date,e.fresh_weight_g,
                    r.run_id,r.started_at,r.incubation_day,r.human_call,r.weight_g,
                    i.angle,i.light,i.filename,
-                   o.outcome,o.hatch_date,o.sex,o.breakout_confirmed
+                   o.outcome,o.hatch_date,o.sex,o.breakout_confirmed,
+                   i.exposure_us,i.analogue_gain
             FROM eggs e
             LEFT JOIN runs r     ON r.egg_id = e.egg_id
             LEFT JOIN images i   ON i.run_id = r.run_id

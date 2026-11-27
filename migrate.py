@@ -26,7 +26,7 @@ def run_started(run_id):
         return run_id
 
 def parse(fn):
-    m = re.match(r"a(\d+)_(green|red)\.jpg$", fn, re.I)
+    m = re.match(r"a(\d+)_(green|red|mixed)\.jpg$", fn, re.I)
     if m:
         return int(m.group(1)), m.group(2).lower()
     m = re.match(r"a(\d+)\.jpg$", fn, re.I)
