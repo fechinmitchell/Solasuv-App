@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_macros.html" import egg_row %}
+{% block body %}
+<div class="pagehead">
+  <div><h1>Your eggs</h1><div class="sub">{{ stats.active }} in the incubator</div></div>
+  <a class="btn amber" href="/candle">Candle an egg</a>
+</div>
+
+<div class="stats">
+  <div class="stat"><b>{{ stats.active }}</b><span>In incubator</span></div>
+  <div class="stat {{ 'alert' if stats.remove }}"><b>{{ stats.remove }}</b><span>To remove</span></div>
+  <div class="stat"><b>{{ stats.hatched }}</b><span>Hatched</span></div>
+  <div class="stat"><b>{{ stats.removed }}</b><span>Removed</span></div>
+</div>
+
+{% if flagged %}
+<div class="flag">
+  <h3>{{ flagged|length }} egg{{ 's' if flagged|length != 1 }} to take out</h3>
+  <div class="sub">These look clear or dead. Remove them, break them open, and record what you find.</div>
+  <div class="eggs">{% for e in flagged %}{{ egg_row(e) }}{% endfor %}</div>
+</div>
+{% endif %}
+
+<div class="pagehead" style="margin-top:4px">
+  <h2 style="margin:0">{{ {'active':'Developing and unchecked','finished':'Finished','all':'All eggs'}[show] }}</h2>
+  <div class="seg">
+    <a href="/?show=active" class="{{ 'on' if show == 'active' }}">Active</a>
+    <a href="/?show=finished" class="{{ 'on' if show == 'finished' }}">Finished</a>
+    <a href="/?show=all" class="{{ 'on' if show == 'all' }}">All</a>
+  </div>
+</div>
+
+{% if eggs %}
+<div class="eggs">{% for e in eggs %}{{ egg_row(e) }}{% endfor %}</div>
+{% elif total == 0 %}
+<div class="card empty-state"><div class="egg-big"></div>
+  <h1 style="font-size:20px">No eggs yet</h1>
+  <p class="sub">Add a clutch with its set date and the app will track each egg's day.</p>
+  <a class="btn primary" href="/egg/new">Add eggs</a></div>
+{% else %}
+<div class="card empty-state"><p class="sub">Nothing here.</p></div>
+{% endif %}
+
+<p class="muted" style="margin-top:24px">
+  {% if not has_model %}Status comes from your calls for now. Once a model is trained, its verdict shows next to each egg.{% endif %}
+  <a href="/export.csv">Export CSV</a>
+</p>
+{% endblock %}

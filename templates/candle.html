@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Candle · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead"><div><h1>Candle</h1><div class="sub">Put the egg on the rollers, pick it, press the button.</div></div></div>
+<div class="candle">
+  <div>
+    <div class="feed"><span class="live">LIVE</span><img src="/stream" alt="Live camera"></div>
+    <details class="tools card flat" style="margin-top:12px">
+      <summary>Rig tools</summary>
+      <div class="leds">
+        <form method="post" action="/led/green"><input type="hidden" name="egg" value="{{ chosen }}">
+          <button class="btn block {{ 'on-green' if green_on }}">Green {{ 'on' if green_on else 'off' }}</button></form>
+        <form method="post" action="/led/red"><input type="hidden" name="egg" value="{{ chosen }}">
+          <button class="btn block {{ 'on-red' if red_on }}">Red {{ 'on' if red_on else 'off' }}</button></form>
+      </div>
+      <div class="muted">Lights here are for framing only. Capture drives them itself.</div>
+      <div class="btns" style="margin-top:10px">
+        <form method="post" action="/spin" data-busy="1"><button class="btn sm">Spin one turn</button></form>
+        <form method="post" action="/selftest" data-busy="1"><button class="btn sm">Test lights + motor</button></form>
+      </div>
+    </details>
+  </div>
+
+  <form class="card" method="post" action="/capture" data-busy="1">
+    <h2>Egg</h2>
+    <input id="egg-pick" name="egg_id" list="eggids" value="{{ chosen }}" required autocomplete="off">
+    <datalist id="eggids">{% for e in eggs %}<option value="{{ e.egg_id }}">{{ e.breed or '' }} day {{ e.day if e.day is not none else '?' }}</option>{% endfor %}</datalist>
+    {% set cur = eggs|selectattr('egg_id', 'equalto', chosen)|first %}
+    <div class="muted" style="margin-top:6px">
+      {% if cur %}{{ cur.breed or 'Breed not set' }} · day {{ cur.day if cur.day is not none else '?' }} of {{ incubation_days }} · {{ cur.status_label }}
+      {% else %}New ID: it will be added without a set date. <a href="/egg/new?id={{ chosen }}">Add it properly</a> to track the day.{% endif %}
+    </div>
+
+    <div class="shoot"><button>Capture<small>green · red · mixed</small></button></div>
+
+    <details class="tools">
+      <summary>Options</summary>
+      <div class="row">
+        <div><label>Angles</label>
+          <select name="angles"><option>1</option><option>3</option><option selected>4</option><option>6</option></select></div>
+        <div><label>Weight now (g)</label><input name="weight_g" type="number" step="0.1" inputmode="decimal"></div>
+      </div>
+      <label>Your call before looking (optional)</label>
+      <select name="human_call">{% for c in calls %}<option value="{{ c }}">{{ c or 'Decide after the images' }}</option>{% endfor %}</select>
+    </details>
+    <p class="muted">Green, red, then both lights together at every angle. The egg turns between angles and goes back to the start.</p>
+  </form>
+</div>
+{% endblock %}

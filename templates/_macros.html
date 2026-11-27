@@ -1,0 +1,42 @@
+{% macro ring(e, big=False) -%}
+<div class="ring{{ ' big' if big }}{{ ' done' if e.status == 'hatched' }}{{ ' off' if e.day is none or not e.active and e.status != 'hatched' }}" style="--p:{{ e.progress }}">
+  <div>{% if e.day is none %}<span><b>–</b><small>DAY</small></span>
+  {% else %}<span><small>DAY</small><b>{{ e.day }}</b></span>{% endif %}</div>
+</div>
+{%- endmacro %}
+
+{% macro chip(e) -%}<span class="chip t-{{ e.tone }}">{{ e.status_label }}</span>{%- endmacro %}
+
+{% macro egg_row(e) -%}
+<a class="egg" href="/egg/{{ e.egg_id }}">
+  {{ ring(e) }}
+  <div>
+    <div class="id">{{ e.egg_id }}</div>
+    <div class="meta">{{ e.breed or 'Breed not set' }}{% if e.batch %} · {{ e.batch }}{% endif %}
+      · {% if e.last_days_ago is none %}never candled{% elif e.last_days_ago == 0 %}candled today{% else %}candled {{ e.last_days_ago }}d ago{% endif %}</div>
+    {% if e.next_step %}<div class="next">{{ e.next_step }}</div>{% endif %}
+  </div>
+  <div class="right">
+    {{ chip(e) }}
+    {% if e.verdict %}<span class="conf">model {{ (e.verdict.confidence * 100)|round|int }}%</span>{% endif %}
+  </div>
+</a>
+{%- endmacro %}
+
+{% macro shots(run, egg_id) -%}
+<div class="shots">
+{% for angle, ims in run.angles %}
+  <div class="angle" style="--n:{{ ims|length }}">
+  {% for im in ims %}
+    <figure class="shot">
+      <a href="/img/{{ egg_id }}/{{ run.run_id }}/{{ im.filename }}" target="_blank">
+        <img loading="lazy" src="/img/{{ egg_id }}/{{ run.run_id }}/{{ im.filename }}" alt="{{ im.light }} light, angle {{ angle }}"></a>
+      <figcaption><span class="dot {{ im.light }}"></span>{{ im.light }}{% if run.angles|length > 1 %} · {{ angle }}{% endif %}</figcaption>
+    </figure>
+  {% endfor %}
+  </div>
+{% else %}
+  <p class="muted">No images in this run.</p>
+{% endfor %}
+</div>
+{%- endmacro %}

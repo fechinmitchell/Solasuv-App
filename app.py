@@ -4,12 +4,13 @@ import io, os, re, csv, sqlite3, threading
 from contextlib import contextmanager
 from time import sleep
 from datetime import datetime, date
-from flask import (Flask, Response, render_template_string, request,
+from flask import (Flask, Response, render_template, request,
                    redirect, url_for, send_from_directory, abort, make_response)
 from picamera2 import Picamera2
 from picamera2.encoders import JpegEncoder
 from picamera2.outputs import FileOutput
 from gpiozero import OutputDevice, LED
+import verdict
 
 DATA_DIR    = os.path.expanduser("~/solasuv")
 IMG_DIR     = os.path.join(DATA_DIR, "images")
@@ -120,185 +121,116 @@ stream_out = StreamingOutput()
 picam2.start_recording(JpegEncoder(), FileOutput(stream_out))
 hw_lock = threading.Lock()
 
-CSS = """
-<style>
-*{box-sizing:border-box}
-body{font-family:system-ui,Arial,sans-serif;margin:0;background:#f4f1ec;color:#222}
-header{background:#1e1e1e;color:#fff;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-header .brand{font-size:19px;font-weight:600}
-header nav a{color:#cfcfcf;text-decoration:none;margin-left:14px;font-size:14px}
-header nav a:hover{color:#fff}
-.wrap{max-width:860px;margin:0 auto;padding:16px}
-.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
-h2{margin:0 0 10px;font-size:13px;color:#666;text-transform:uppercase;letter-spacing:.05em}
-img.feed{width:100%;border-radius:8px;background:#000;display:block}
-label{display:block;font-size:13px;margin:10px 0 4px;color:#444}
-input,select,textarea{font-size:16px;padding:10px;border:1px solid #ccc;border-radius:8px;width:100%;font-family:inherit}
-button{font-size:16px;font-weight:600;padding:13px;border:0;border-radius:10px;width:100%;margin-top:10px;cursor:pointer}
-.primary{background:#2f7d32;color:#fff}.ghost{background:#e6e2da;color:#333}
-.onred{background:#c0392b;color:#fff}.ongreen{background:#2f7d32;color:#fff}
-.muted{color:#888;font-size:13px}
-.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:12px}
-.grid img{width:100%;border-radius:8px;display:block;background:#000}
-.grid figcaption{font-size:11px;color:#777;text-align:center;margin-top:3px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #eee}
-th{font-size:12px;color:#888;text-transform:uppercase;letter-spacing:.04em}
-a.rowlink{color:#2f7d32;text-decoration:none;font-weight:600}
-.pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600}
-.p-hatched{background:#dff0d8;color:#2f7d32}
-.p-pending{background:#eee;color:#888}
-.p-dead{background:#fbe3e0;color:#c0392b}
-.btnlink{display:inline-block;margin-top:14px;color:#2f7d32;text-decoration:none;font-weight:600}
-</style>
-"""
-HEAD = """<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Solasuv</title>""" + CSS + """</head><body>
-<header><span class="brand">Solasuv</span>
-<nav><a href="/">Capture</a><a href="/eggs">Eggs</a><a href="/egg/new">+ New egg</a><a href="/export.csv">Export</a></nav>
-</header><div class="wrap">"""
-FOOT = "</div></body></html>"
+# ---------------------------------------------------------------- UI helpers
+# Templates live in templates/, styles in static/. No build step.
 
-INDEX = HEAD + """
-<div class="card"><h2>Live view</h2><img class="feed" src="/stream"></div>
+INCUBATION_DAYS = 21           # chicken; per-breed lengths can come later
+CANDLE_DAYS     = (7, 14, 18)  # usual checks; leave closed after lockdown (18)
+REMOVE_CALLS    = ("clear", "dead")
+LIGHT_ORDER     = {"green": 0, "red": 1, "mixed": 2, "white": 3}
 
-<div class="card"><h2>Lights</h2>
- <form method="post" action="/led/red">
-  <button class="{{ 'onred' if red_on else 'ghost' }}">Red {{ 'ON - tap off' if red_on else 'off' }}</button></form>
- <form method="post" action="/led/green">
-  <button class="{{ 'ongreen' if green_on else 'ghost' }}">Green {{ 'ON - tap off' if green_on else 'off' }}</button></form>
- <div class="muted">Framing only. Capture drives the lights itself.</div>
-</div>
-
-<div class="card"><h2>Capture an egg</h2>
- <form method="post" action="/capture">
-  <label>Egg ID</label>
-  <input name="egg_id" list="eggids" value="{{ suggested }}" required>
-  <datalist id="eggids">{% for e in eggs %}<option value="{{ e.egg_id }}">{% endfor %}</datalist>
-  <div class="row">
-   <div><label>Angles</label>
-    <select name="angles"><option>1</option><option>3</option><option selected>4</option><option>6</option></select></div>
-   <div><label>Weight now (g, optional)</label><input name="weight_g" type="number" step="0.1"></div>
-  </div>
-  <label>Your call on this egg</label>
-  <select name="human_call">{% for c in calls %}<option value="{{ c }}">{{ c or '- not sure yet -' }}</option>{% endfor %}</select>
-  <button class="primary">Capture</button>
-  <div class="muted">Green, red, then both lights together at every angle. Incubation day is worked out from the set date.</div>
- </form></div>
-
-<div class="card"><h2>Test hardware</h2>
- <form method="post" action="/spin"><button class="ghost">Spin one full turn</button></form>
- <form method="post" action="/selftest"><button class="ghost">Full test (lights + motor)</button></form>
-</div>
-
-{% if latest %}
-<div class="card"><h2>Last run - {{ latest.egg_id }}</h2>
- <div class="muted">{{ latest.started_at }}{% if latest.incubation_day is not none %} - day {{ latest.incubation_day }}{% endif %}</div>
- <div class="grid">
- {% for im in latest_images %}
-  <figure style="margin:0">
-   <a href="/img/{{ im.egg_id }}/{{ im.run_id }}/{{ im.filename }}" target="_blank">
-    <img src="/img/{{ im.egg_id }}/{{ im.run_id }}/{{ im.filename }}"></a>
-   <figcaption>{{ im.light }} - angle {{ im.angle }}</figcaption>
-  </figure>
- {% endfor %}
- </div>
- <a class="btnlink" href="/egg/{{ latest.egg_id }}">Open {{ latest.egg_id }}</a>
-</div>
-{% endif %}
-""" + FOOT
-
-NEWEGG = HEAD + """
-<div class="card"><h2>Register an egg</h2>
-<form method="post">
- <div class="row">
-  <div><label>Egg ID</label><input name="egg_id" value="{{ suggested }}" required></div>
-  <div><label>Batch</label><input name="batch" value="{{ batch }}"></div>
- </div>
- <div class="row">
-  <div><label>Breed</label><input name="breed" value="{{ breed }}"></div>
-  <div><label>Source / hen</label><input name="source" value="{{ source }}"></div>
- </div>
- <div class="row">
-  <div><label>Set date (into incubator)</label><input name="set_date" type="date" value="{{ today }}"></div>
-  <div><label>Fresh weight (g)</label><input name="fresh_weight_g" type="number" step="0.1"></div>
- </div>
- <label>Shell colour</label>
- <select name="shell_colour"><option>white</option><option selected>brown</option><option>tinted</option><option>other</option></select>
- <label>Notes</label><textarea name="notes" rows="2"></textarea>
- <button class="primary">Save egg</button>
- <div class="muted">Write the same ID on the shell in soft pencil, both ends.</div>
-</form></div>
-""" + FOOT
-
-EGGS = HEAD + """
-<div class="card"><h2>Eggs ({{ eggs|length }})</h2>
-{% if not eggs %}<p class="muted">No eggs yet. Register one to start.</p>{% endif %}
-<table><tr><th>Egg</th><th>Breed</th><th>Day</th><th>Runs</th><th>Outcome</th></tr>
-{% for e in eggs %}
-<tr>
- <td><a class="rowlink" href="/egg/{{ e.egg_id }}">{{ e.egg_id }}</a></td>
- <td>{{ e.breed or '-' }}</td>
- <td>{{ e.day if e.day is not none else '-' }}</td>
- <td>{{ e.nruns }}</td>
- <td>{% if e.outcome %}<span class="pill {{ 'p-hatched' if e.outcome=='hatched' else 'p-dead' }}">{{ e.outcome }}</span>
-     {% else %}<span class="pill p-pending">pending</span>{% endif %}</td>
-</tr>
-{% endfor %}
-</table></div>
-""" + FOOT
-
-EGG = HEAD + """
-<div class="card"><h2>{{ egg.egg_id }}</h2>
- <table>
-  <tr><th>Breed</th><td>{{ egg.breed or '-' }}</td><th>Batch</th><td>{{ egg.batch or '-' }}</td></tr>
-  <tr><th>Source</th><td>{{ egg.source or '-' }}</td><th>Shell</th><td>{{ egg.shell_colour or '-' }}</td></tr>
-  <tr><th>Set</th><td>{{ egg.set_date or '-' }}</td><th>Day</th><td>{{ day if day is not none else '-' }}</td></tr>
-  <tr><th>Fresh wt</th><td>{{ egg.fresh_weight_g or '-' }} g</td><th>Runs</th><td>{{ runs|length }}</td></tr>
- </table>
- {% if egg.notes %}<div class="muted" style="margin-top:8px">{{ egg.notes }}</div>{% endif %}
-</div>
-
-<div class="card"><h2>Outcome at hatch</h2>
-<form method="post" action="/outcome/{{ egg.egg_id }}">
- <label>What happened</label>
- <select name="outcome">
-  <option value="">- not yet known -</option>
-  {% for o in outcomes %}<option value="{{ o }}" {{ 'selected' if outcome and outcome.outcome==o else '' }}>{{ o }}</option>{% endfor %}
- </select>
- <div class="row">
-  <div><label>Hatch date</label><input name="hatch_date" type="date" value="{{ outcome.hatch_date if outcome else '' }}"></div>
-  <div><label>Sex (if known)</label>
-   <select name="sex"><option value="">-</option>
-    <option {{ 'selected' if outcome and outcome.sex=='female' else '' }}>female</option>
-    <option {{ 'selected' if outcome and outcome.sex=='male' else '' }}>male</option></select></div>
- </div>
- <label><input type="checkbox" name="breakout_confirmed" value="1" style="width:auto"
-   {{ 'checked' if outcome and outcome.breakout_confirmed else '' }}> Confirmed by break-out</label>
- <label>Notes</label><textarea name="notes" rows="2">{{ outcome.notes if outcome else '' }}</textarea>
- <button class="primary">Save outcome</button>
- <div class="muted">Break-out is the only way to tell truly infertile from a very early death.</div>
-</form></div>
-
-{% for r in runs %}
-<div class="card"><h2>Run {{ r.started_at }}{% if r.incubation_day is not none %} - day {{ r.incubation_day }}{% endif %}</h2>
- <div class="muted">Your call: {{ r.human_call or 'none' }}{% if r.weight_g %} - {{ r.weight_g }} g{% endif %}</div>
- <div class="grid">
- {% for im in r.images %}
-  <figure style="margin:0">
-   <a href="/img/{{ egg.egg_id }}/{{ r.run_id }}/{{ im.filename }}" target="_blank">
-    <img src="/img/{{ egg.egg_id }}/{{ r.run_id }}/{{ im.filename }}"></a>
-   <figcaption>{{ im.light }} - angle {{ im.angle }}</figcaption>
-  </figure>
- {% endfor %}
- </div>
-</div>
-{% endfor %}
-""" + FOOT
+# status key -> (label, tone). Tone picks the colour in app.css.
+STATUS = {
+    "hatched":    ("Hatched", "good"),
+    "removed":    ("Removed", "muted"),
+    "developing": ("Developing", "good"),
+    "clear":      ("Clear", "bad"),
+    "dead":       ("Dead", "bad"),
+    "unsure":     ("Check again", "warn"),
+    "uncalled":   ("Needs a call", "warn"),
+    "new":        ("Not candled", "muted"),
+}
 
 app = Flask(__name__)
+_verdicts = {}
+
+def run_verdict(con, run):
+    """Model verdict for a run, cached by run_id. None until a model exists."""
+    rid = run["run_id"]
+    if rid not in _verdicts:
+        imgs = [dict(i) for i in con.execute(
+            "SELECT * FROM images WHERE run_id=? ORDER BY angle, light", (rid,))]
+        try:
+            v = verdict.predict(dict(run), imgs,
+                                os.path.join(IMG_DIR, run["egg_id"], rid))
+        except Exception:
+            app.logger.exception("verdict failed for run %s", rid)
+            v = None
+        _verdicts[rid] = v
+    return _verdicts[rid]
+
+def days_since(iso):
+    try:
+        return (date.today() - date.fromisoformat((iso or "")[:10])).days
+    except ValueError:
+        return None
+
+def next_step(d):
+    day = d["day"]
+    if not d["active"]:
+        return None
+    if d["remove"]:
+        return "Take it out and break it open to confirm"
+    if d["status"] == "uncalled":
+        return "Look at the latest images and make a call"
+    if day is None:
+        return "Add a set date to track the day"
+    if day >= INCUBATION_DAYS:
+        return "Due to hatch: record the outcome"
+    if day >= 18:
+        return "Lockdown: leave the incubator closed"
+    if day in CANDLE_DAYS and d["last_days_ago"] != 0:
+        return f"Candle today (day {day} check)"
+    upcoming = [c for c in CANDLE_DAYS if c > day]
+    if upcoming:
+        n = upcoming[0] - day
+        return f"Next candle on day {upcoming[0]} ({'tomorrow' if n == 1 else f'in {n} days'})"
+    return None
+
+def egg_summary(con, e):
+    d = dict(e)
+    d["day"] = incubation_day(e["set_date"])
+    o = con.execute("SELECT * FROM outcomes WHERE egg_id=?", (e["egg_id"],)).fetchone()
+    oc = o["outcome"] if o else None
+    d["outcome"] = oc
+    last = con.execute("SELECT * FROM runs WHERE egg_id=? ORDER BY started_at DESC LIMIT 1",
+                       (e["egg_id"],)).fetchone()
+    d["nruns"] = con.execute("SELECT COUNT(*) c FROM runs WHERE egg_id=?",
+                             (e["egg_id"],)).fetchone()["c"]
+    d["last_run"] = dict(last) if last else None
+    d["verdict"] = run_verdict(con, last) if last else None
+    d["last_days_ago"] = days_since(last["started_at"]) if last else None
+    if oc == "hatched":
+        key = "hatched"
+    elif oc:
+        key = "removed"
+    elif not last:
+        key = "new"
+    else:
+        call = last["human_call"] or (d["verdict"] or {}).get("status")
+        key = call if call in STATUS else "uncalled"
+    d["status"] = key
+    d["status_label"], d["tone"] = STATUS[key]
+    if key == "removed":
+        d["status_label"] = oc.replace("-", " ").capitalize()
+    d["active"] = not oc
+    d["remove"] = d["active"] and key in REMOVE_CALLS
+    d["progress"] = (min(100, max(0, round(100 * d["day"] / INCUBATION_DAYS)))
+                     if d["day"] is not None else 0)
+    d["next_step"] = next_step(d)
+    return d
+
+def group_by_angle(images):
+    """[(angle, [images in light order])] so each angle is one row of shots."""
+    rows = {}
+    for im in images:
+        rows.setdefault(im["angle"], []).append(dict(im))
+    return [(a, sorted(ims, key=lambda i: LIGHT_ORDER.get(i["light"], 9)))
+            for a, ims in sorted(rows.items(), key=lambda kv: (kv[0] is None, kv[0] or 0))]
+
+@app.context_processor
+def ui_globals():
+    return {"incubation_days": INCUBATION_DAYS, "nav": request.endpoint}
 
 def gen_frames():
     while True:
@@ -313,52 +245,78 @@ def stream():
 
 @app.route("/")
 def index():
+    show = request.args.get("show", "active")
     with db() as con:
-        eggs = con.execute("SELECT egg_id FROM eggs ORDER BY egg_id").fetchall()
-        latest = con.execute("SELECT * FROM runs ORDER BY started_at DESC LIMIT 1").fetchone()
-        imgs = []
-        if latest:
-            imgs = con.execute(
-                "SELECT * FROM images WHERE run_id=? ORDER BY angle, light",
-                (latest["run_id"],)).fetchall()
-    return render_template_string(INDEX, eggs=eggs, latest=latest, latest_images=imgs,
-                                  suggested=next_egg_id(), calls=CALLS,
-                                  red_on=red.value > 0, green_on=green.value > 0)
+        eggs = [egg_summary(con, e) for e in con.execute("SELECT * FROM eggs ORDER BY egg_id")]
+    stats = {
+        "active":  sum(e["active"] for e in eggs),
+        "remove":  sum(e["remove"] for e in eggs),
+        "hatched": sum(e["status"] == "hatched" for e in eggs),
+        "removed": sum(e["status"] == "removed" for e in eggs),
+    }
+    flagged = [e for e in eggs if e["remove"]]
+    if show == "finished":
+        listed = [e for e in eggs if not e["active"]]
+    elif show == "all":
+        listed = eggs
+    else:
+        show = "active"
+        listed = [e for e in eggs if e["active"] and not e["remove"]]
+    listed.sort(key=lambda e: (e["day"] is None, -(e["day"] or 0), e["egg_id"]))
+    return render_template("home.html", eggs=listed, flagged=flagged, stats=stats,
+                           show=show, total=len(eggs), has_model=verdict.available())
+
+@app.route("/eggs")
+def eggs_page():
+    return redirect(url_for("index", show="all"))
+
+@app.route("/candle")
+def candle():
+    with db() as con:
+        eggs = [egg_summary(con, e) for e in con.execute("SELECT * FROM eggs ORDER BY egg_id")]
+    active = [e for e in eggs if e["active"]]
+    chosen = request.args.get("egg") or (active[0]["egg_id"] if active else next_egg_id())
+    return render_template("candle.html", eggs=active, chosen=chosen, calls=CALLS,
+                           red_on=red.value > 0, green_on=green.value > 0)
 
 @app.route("/egg/new", methods=["GET", "POST"])
 def egg_new():
     if request.method == "POST":
         f = request.form
         eid = clean_id(f.get("egg_id"))
+        vals = (f.get("batch") or None, f.get("breed") or None, f.get("source") or None,
+                f.get("set_date") or None, f.get("fresh_weight_g") or None,
+                f.get("shell_colour") or None, f.get("notes") or None)
         with db() as con:
-            con.execute("""INSERT OR REPLACE INTO eggs
-                (egg_id,batch,breed,source,set_date,fresh_weight_g,shell_colour,notes,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?)""",
-                (eid, f.get("batch"), f.get("breed"), f.get("source"), f.get("set_date"),
-                 f.get("fresh_weight_g") or None, f.get("shell_colour"), f.get("notes"),
-                 datetime.now().isoformat(timespec="seconds")))
+            exists = con.execute("SELECT 1 FROM eggs WHERE egg_id=?", (eid,)).fetchone()
+            if exists:
+                # Never overwrite labels: only fill fields that are still blank.
+                con.execute("""UPDATE eggs SET
+                    batch=COALESCE(batch,?), breed=COALESCE(breed,?), source=COALESCE(source,?),
+                    set_date=COALESCE(set_date,?), fresh_weight_g=COALESCE(fresh_weight_g,?),
+                    shell_colour=COALESCE(shell_colour,?), notes=COALESCE(notes,?)
+                    WHERE egg_id=?""", vals + (eid,))
+            else:
+                con.execute("""INSERT INTO eggs
+                    (egg_id,batch,breed,source,set_date,fresh_weight_g,shell_colour,notes,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (eid,) + vals + (datetime.now().isoformat(timespec="seconds"),))
+        if exists:
+            return redirect(url_for("egg_page", egg_id=eid, msg="existing"))
+        if f.get("then") == "another":
+            return redirect(url_for("egg_new", added=eid))
         return redirect(url_for("egg_page", egg_id=eid))
     with db() as con:
-        last = con.execute("SELECT batch,breed,source FROM eggs ORDER BY created_at DESC LIMIT 1").fetchone()
-    return render_template_string(NEWEGG, suggested=next_egg_id(), today=date.today().isoformat(),
-                                  batch=last["batch"] if last else "B1",
-                                  breed=last["breed"] if last else "",
-                                  source=last["source"] if last else "")
-
-@app.route("/eggs")
-def eggs_page():
-    rows = []
-    with db() as con:
-        for e in con.execute("SELECT * FROM eggs ORDER BY egg_id"):
-            d = dict(e)
-            d["day"] = incubation_day(e["set_date"])
-            d["nruns"] = con.execute("SELECT COUNT(*) c FROM runs WHERE egg_id=?",
-                                     (e["egg_id"],)).fetchone()["c"]
-            o = con.execute("SELECT outcome FROM outcomes WHERE egg_id=?",
-                            (e["egg_id"],)).fetchone()
-            d["outcome"] = o["outcome"] if o else None
-            rows.append(d)
-    return render_template_string(EGGS, eggs=rows)
+        last = con.execute("SELECT * FROM eggs ORDER BY created_at DESC LIMIT 1").fetchone()
+    return render_template("egg_new.html",
+                           suggested=clean_id(request.args["id"]) if request.args.get("id") else next_egg_id(),
+                           added=request.args.get("added"),
+                           set_date=(last["set_date"] if last and last["set_date"]
+                                     else date.today().isoformat()),
+                           batch=last["batch"] if last and last["batch"] else "B1",
+                           breed=last["breed"] if last and last["breed"] else "",
+                           source=last["source"] if last and last["source"] else "",
+                           shell=last["shell_colour"] if last and last["shell_colour"] else "brown")
 
 @app.route("/egg/<egg_id>")
 def egg_page(egg_id):
@@ -366,16 +324,33 @@ def egg_page(egg_id):
         egg = con.execute("SELECT * FROM eggs WHERE egg_id=?", (egg_id,)).fetchone()
         if not egg:
             abort(404)
+        summary = egg_summary(con, egg)
         outcome = con.execute("SELECT * FROM outcomes WHERE egg_id=?", (egg_id,)).fetchone()
         runs = []
         for r in con.execute("SELECT * FROM runs WHERE egg_id=? ORDER BY started_at DESC", (egg_id,)):
             d = dict(r)
-            d["images"] = con.execute(
-                "SELECT * FROM images WHERE run_id=? ORDER BY angle, light",
-                (r["run_id"],)).fetchall()
+            imgs = con.execute("SELECT * FROM images WHERE run_id=? ORDER BY angle, light",
+                               (r["run_id"],)).fetchall()
+            d["angles"] = group_by_angle(imgs)
+            d["nimages"] = len(imgs)
+            d["verdict"] = run_verdict(con, r)
             runs.append(d)
-    return render_template_string(EGG, egg=egg, runs=runs, outcome=outcome,
-                                  outcomes=OUTCOMES, day=incubation_day(egg["set_date"]))
+    return render_template("egg.html", egg=summary, runs=runs, outcome=outcome,
+                           outcomes=OUTCOMES, calls=[c for c in CALLS if c],
+                           has_model=verdict.available(), msg=request.args.get("msg"))
+
+@app.route("/run/<run_id>/call", methods=["POST"])
+def run_call(run_id):
+    call = request.form.get("human_call")
+    with db() as con:
+        run = con.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not run:
+            abort(404)
+        # A call is a label: set it once, never overwrite it.
+        if call in CALLS and call and not run["human_call"]:
+            con.execute("UPDATE runs SET human_call=? WHERE run_id=? AND human_call IS NULL",
+                        (call, run_id))
+    return redirect(url_for("egg_page", egg_id=run["egg_id"]))
 
 @app.route("/outcome/<egg_id>", methods=["POST"])
 def outcome_save(egg_id):
@@ -397,7 +372,7 @@ def img(egg_id, run_id, fn):
 def led_toggle(colour):
     led = red if colour == "red" else green
     led.off() if led.value > 0 else led.on()
-    return redirect(url_for("index"))
+    return redirect(url_for("candle", egg=request.form.get("egg") or None))
 
 @app.route("/capture", methods=["POST"])
 def capture():
@@ -468,13 +443,13 @@ def selftest():
                 green.on(); sleep(0.25); green.off(); sleep(0.25)
         finally:
             red.off(); green.off()
-    return redirect(url_for("index"))
+    return redirect(url_for("candle"))
 
 @app.route("/spin", methods=["POST"])
 def spin():
     with hw_lock:
         rotate(STEPS_PER_REV, 1)
-    return redirect(url_for("index"))
+    return redirect(url_for("candle"))
 
 @app.route("/export.csv")
 def export_csv():

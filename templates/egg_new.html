@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Add eggs · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead"><div><h1>Add an egg</h1><div class="sub">Set date is what the app counts days from.</div></div></div>
+{% if added %}<div class="note">Saved <b>{{ added }}</b>. Next ID is filled in, and the rest is kept from the last egg.</div>{% endif %}
+<form class="card" method="post">
+  <div class="row">
+    <div><label>Egg ID</label><input name="egg_id" value="{{ suggested }}" required autocapitalize="characters"></div>
+    <div><label>Set date (into the incubator)</label><input name="set_date" type="date" value="{{ set_date }}" required></div>
+  </div>
+  <div class="row">
+    <div><label>Batch / clutch</label><input name="batch" value="{{ batch }}"></div>
+    <div><label>Breed</label><input name="breed" value="{{ breed }}"></div>
+  </div>
+  <div class="row">
+    <div><label>Source / hen</label><input name="source" value="{{ source }}"></div>
+    <div><label>Fresh weight (g)</label><input name="fresh_weight_g" type="number" step="0.1" inputmode="decimal"></div>
+  </div>
+  <label>Shell colour</label>
+  <select name="shell_colour">{% for s in ['white','brown','tinted','other'] %}<option {{ 'selected' if s == shell }}>{{ s }}</option>{% endfor %}</select>
+  <label>Notes</label><textarea name="notes" rows="2"></textarea>
+  <div class="btns" style="margin-top:16px">
+    <button class="btn primary" name="then" value="another">Save and add another</button>
+    <button class="btn" name="then" value="open">Save</button>
+  </div>
+  <p class="muted">Write the same ID on the shell in soft pencil, at both ends. If the ID already exists, only its blank fields are filled in; nothing is overwritten.</p>
+</form>
+{% endblock %}

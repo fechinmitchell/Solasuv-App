@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f1c18">
+<title>{% block title %}Solasuv{% endblock %}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head><body>
+<header class="top"><div class="in">
+  <a class="brand" href="/"><span class="egg"></span>Solasuv</a>
+  <nav class="tabs">
+    <a href="/" class="{{ 'on' if nav == 'index' or nav == 'egg_page' }}">Eggs</a>
+    <a href="/egg/new" class="{{ 'on' if nav == 'egg_new' }}">Add eggs</a>
+    <a href="/candle" class="cta">Candle</a>
+  </nav>
+</div></header>
+<main class="wrap">
+{% block body %}{% endblock %}
+</main>
+<div class="busy" id="busy"><div><div class="glow"></div>
+  <h1>Candling…</h1><p class="sub" style="color:#d9d1c4">Turning the egg and taking green, red and mixed shots.<br>Keep the lid closed.</p></div></div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body></html>
