@@ -1,0 +1,146 @@
+# Solasuv App
+
+Raspberry Pi 5 egg candler. Green (530 nm) and red (660 nm) LED banks light each
+egg, a stepper turns it, and picamera2 captures a green + red image pair at each
+angle. Every egg is logged by ID in SQLite and its verified hatch outcome is
+added later. Main goal: clear infertile and dead eggs early. Sexing is a side
+experiment.
+
+## Project rules
+
+- Code must run on the Pi (ARM64, Raspberry Pi OS Bookworm, system Python 3).
+- Never commit images, CSVs, model files or secrets.
+- Never drop or overwrite egg labels (eggs, runs, outcomes tables).
+- Simple models first (logistic regression / random forest) before any neural
+  net, and always test on a clutch the model never trained on.
+- Small commits, pushed straight to `main`, no Co-Authored-By lines.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export. Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
+| `migrate.py` | One-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only inserts, never updates. Needs the DB to exist (start the app once first). |
+| `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
+| `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
+| `focus_diag.py` | Checks whether the lens actually moves. Lists the camera's Af/Lens controls, sets several manual positions and prints asked vs reported LensPosition and sharpness, then runs one autofocus cycle. Saves to `~/solasuv/focus_diag/`. Room light, no LEDs. |
+| `focus_window.py` | Autofocus restricted to the centre third of the sensor (AfMetering Windows, AfRange Macro), then a fine manual sweep from 4.0 to 16.0 dioptres. Prints the peak. Saves to `~/solasuv/focus_window/`. Room light, no LEDs. |
+| `deploy.sh` | Run on the dev machine. rsyncs the repo (minus `.git` and `deploy.sh`) to `solasuv@solasuv.local:~/solasuv-app/`, restarts the `solasuv` service, then checks port 8000 and prints the last 30 journal lines on failure. |
+| `solasuv.service` | systemd unit. Runs `/usr/bin/python3 /home/solasuv/solasuv-app/app.py` as user `solasuv`, restart on failure after 5 s. |
+
+## Hardware
+
+All pin numbers are BCM (gpiozero default).
+
+| Part | GPIO | Notes |
+|---|---|---|
+| Red LED bank (660 nm) | 17 | `LED(17)` in app.py and focus_sweep.py |
+| Green LED bank (530 nm) | 27 | `LED(27)` in app.py and focus_sweep.py |
+| Stepper IN1-IN4 | 18, 23, 24, 25 | 4-wire half-step sequence, 4096 steps/rev, 2 ms per step (28BYJ-48 style via a driver board). Coils are switched off after each move. |
+| Camera | CSI | picamera2. Needs an autofocus module (focus scripts use `AfMode`, `LensPosition`, `autofocus_cycle`). |
+
+Capture sequence (`/capture`): both LEDs off, then for each angle: green on,
+wait `LED_SETTLE` (0.8 s), capture, off, then red the same way; rotate
+`4096 // angles` steps; after the last angle, rotate back to the start.
+Resolution 1536x864. All hardware use is serialised by `hw_lock`.
+
+## Data and config paths
+
+Constants are at the top of each script; there is no config file or env vars.
+
+| Path | Used by |
+|---|---|
+| `~/solasuv/solasuv.db` | SQLite DB (app.py, migrate.py) |
+| `~/solasuv/images/<egg_id>/<run_id>/a<angle>_<green\|red>.jpg` | Capture images. `run_id` is `YYYYMMDD_HHMMSS`. |
+| `~/solasuv/focus/`, `~/solasuv/focus_diag/`, `~/solasuv/focus_window/` | Focus tool output |
+| `/home/solasuv/solasuv-app/` | Deployed code (service WorkingDirectory) |
+
+`~` is the `solasuv` user's home on the Pi (hostname `solasuv.local`).
+
+### Database tables (created by `init_db()` in app.py)
+
+- `eggs` (egg_id PK, batch, breed, source, set_date, fresh_weight_g, shell_colour, notes, created_at)
+- `runs` (run_id PK, egg_id, started_at, incubation_day, human_call, weight_g, notes)
+- `images` (id PK, run_id, egg_id, angle, light, filename, captured_at)
+- `outcomes` (egg_id PK, outcome, hatch_date, sex, breakout_confirmed, notes, recorded_at)
+
+Outcomes: hatched, dead-in-shell, quitter, infertile, contaminated.
+Human calls: developing, clear, dead, unsure (or blank).
+Incubation day is computed from `set_date` at capture time.
+
+## Web routes (app.py)
+
+`/` capture page and live view · `/stream` MJPEG · `/eggs` list ·
+`/egg/new` register · `/egg/<id>` detail and outcome form ·
+`POST /outcome/<id>` · `POST /capture` · `POST /led/<red|green>` toggle ·
+`POST /spin` one full turn · `POST /selftest` LEDs + motor ·
+`/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run
+and outcome.
+
+## Dependencies
+
+On the Pi, from apt (system Python, no venv; picamera2 and libcamera are not
+reliably pip-installable):
+
+```
+sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy python3-pil
+```
+
+- app.py: flask, picamera2, gpiozero
+- focus_sweep.py: picamera2, libcamera, gpiozero, numpy
+- focus_diag.py, focus_window.py: picamera2, libcamera, numpy
+- focus_check.py: numpy, Pillow
+- migrate.py: standard library only
+- deploy.sh (dev machine): bash, rsync, ssh, mDNS for `solasuv.local`
+
+## Run commands
+
+```
+# deploy from dev machine
+./deploy.sh                       # then open http://solasuv.local:8000
+
+# install the service (once, on the Pi)
+sudo cp solasuv.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now solasuv
+sudo journalctl -u solasuv -f
+
+# run by hand on the Pi
+python3 app.py
+
+# focus tools: the app holds the camera and GPIO, so stop it first
+sudo systemctl stop solasuv
+python3 focus_sweep.py            # or focus_diag.py / focus_window.py
+python3 focus_check.py            # no need to stop the app for this one
+sudo systemctl start solasuv
+
+# import pre-database captures (safe to repeat)
+python3 migrate.py
+```
+
+## What breaks off the Pi
+
+- `app.py` will not even import: picamera2 and gpiozero are imported and the
+  camera, LEDs and stepper are all opened at module load. To work on it
+  elsewhere you would need to stub `picamera2` and set
+  `GPIOZERO_PIN_FACTORY=mock`.
+- `focus_sweep.py`, `focus_diag.py`, `focus_window.py` need picamera2 +
+  libcamera and a real autofocus camera; focus_sweep also needs GPIO.
+- `solasuv.service` assumes systemd, a `solasuv` user, code in
+  `/home/solasuv/solasuv-app` and `/usr/bin/python3` with the apt packages.
+- `deploy.sh` assumes SSH to `solasuv@solasuv.local` and passwordless sudo for
+  `systemctl` / `journalctl`.
+- Portable: `migrate.py` and `focus_check.py` (they only need the
+  `~/solasuv/...` folders to exist).
+- No hardcoded `/home/pi` paths anywhere; data paths use `~`.
+
+## Known gaps
+
+- There is no `.gitignore`, so nothing stops images, CSVs or the DB being
+  committed by accident.
+- `/egg/new` uses `INSERT OR REPLACE` on `eggs`: registering an existing ID
+  overwrites its metadata (set date, breed, etc.). This conflicts with the
+  "never overwrite egg labels" rule.
+- `app.py` never sets `LensPosition`/`AfMode`, so the focus found with the
+  focus tools is not applied to real captures.
+- The web app has no auth and listens on 0.0.0.0:8000.
