@@ -20,6 +20,8 @@ experiment.
 | File | What it does |
 |---|---|
 | `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export. Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
+| `verdict.py` | Model hook. `predict(run, images, run_dir)` returns `None` until a model exists, then a dict with `status` (developing/clear/dead), `confidence`, `day_estimate`, `model`. app.py calls it per run and caches by run_id. `available()` switches the "no model yet" copy. |
+| `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. |
 | `migrate.py` | One-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only inserts, never updates. Needs the DB to exist (start the app once first). |
 | `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
 | `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
@@ -67,12 +69,20 @@ Constants are at the top of each script; there is no config file or env vars.
 Outcomes: hatched, dead-in-shell, quitter, infertile, contaminated.
 Human calls: developing, clear, dead, unsure (or blank).
 Incubation day is computed from `set_date` at capture time.
+Egg status in the UI: outcome if recorded, else the latest run's human call,
+else the model verdict. Clear or dead with no outcome puts the egg in the
+"to take out" list. `INCUBATION_DAYS` (21) and `CANDLE_DAYS` (7, 14, 18) are
+constants in app.py. `/egg/new` on an existing ID only fills blank fields.
 
 ## Web routes (app.py)
 
-`/` capture page and live view · `/stream` MJPEG · `/eggs` list ·
-`/egg/new` register · `/egg/<id>` detail and outcome form ·
-`POST /outcome/<id>` · `POST /capture` · `POST /led/<red|green>` toggle ·
+`/` egg dashboard (day ring, status, "to take out" list, filters) ·
+`/candle` live view + big capture button + rig tools · `/stream` MJPEG ·
+`/eggs` redirects to `/?show=all` · `/egg/new` add eggs (`?id=` prefills) ·
+`/egg/<id>` latest result card, verdict slot, your call, remove prompt,
+earlier runs, outcome form · `POST /run/<run_id>/call` sets a blank human
+call (never overwrites) · `POST /outcome/<id>` · `POST /capture` ·
+`POST /led/<red|green>` toggle ·
 `POST /spin` one full turn · `POST /selftest` LEDs + motor ·
 `/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run
 and outcome.
@@ -138,9 +148,6 @@ python3 migrate.py
 
 - There is no `.gitignore`, so nothing stops images, CSVs or the DB being
   committed by accident.
-- `/egg/new` uses `INSERT OR REPLACE` on `eggs`: registering an existing ID
-  overwrites its metadata (set date, breed, etc.). This conflicts with the
-  "never overwrite egg labels" rule.
 - `app.py` never sets `LensPosition`/`AfMode`, so the focus found with the
   focus tools is not applied to real captures.
 - The web app has no auth and listens on 0.0.0.0:8000.
