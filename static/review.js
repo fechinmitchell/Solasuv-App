@@ -17,6 +17,7 @@
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
     }).then(function (r) {
+      if (r.status === 401) { location.href = "/login?next=/review"; throw new Error("locked"); }
       if (!r.ok) throw new Error(r.status);
       return r.json();
     });

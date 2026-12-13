@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Solasuv App - candling rig control + dataset capture."""
-import io, os, re, csv, sys, glob, json, sqlite3, subprocess, threading
+import io, os, re, csv, sys, glob, json, sqlite3, subprocess, tempfile, threading
 from contextlib import contextmanager
 from time import sleep
-from datetime import datetime, date
-from flask import (Flask, Response, render_template, request,
+from datetime import datetime, date, timedelta
+from flask import (Flask, Response, render_template, request, session, send_file,
                    redirect, url_for, send_from_directory, abort, make_response)
+from werkzeug.security import generate_password_hash, check_password_hash
 from picamera2 import Picamera2
 from picamera2.encoders import JpegEncoder
 from picamera2.outputs import FileOutput
+from libcamera import controls
 from gpiozero import OutputDevice, LED
 import verdict
 import migrate
+import settings
+import backup
 
 DATA_DIR    = os.path.expanduser("~/solasuv")
 IMG_DIR     = os.path.join(DATA_DIR, "images")
@@ -123,6 +127,87 @@ stream_out = StreamingOutput()
 picam2.start_recording(JpegEncoder(), FileOutput(stream_out))
 hw_lock = threading.Lock()
 
+# ---------------------------------------------------------------- focus
+# The lens position is saved in ~/solasuv/settings.json (set from /settings or
+# the candle page) and applied every time the app starts, so captures use it.
+HAS_AF = "LensPosition" in picam2.camera_controls
+
+def apply_focus(pos=None):
+    pos = settings.load().get("lens_position") if pos is None else pos
+    if HAS_AF and pos is not None:
+        picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": float(pos)})
+    return pos
+
+def autofocus_on_egg():
+    """Autofocus on the centre third with the green LED on; returns the position."""
+    x, y, w, h = picam2.camera_properties["ScalerCropMaximum"]
+    picam2.set_controls({"AfMode": controls.AfModeEnum.Auto,
+                         "AfMetering": controls.AfMeteringEnum.Windows,
+                         "AfWindows": [(x + w // 3, y + h // 3, w // 3, h // 3)],
+                         "AfRange": controls.AfRangeEnum.Macro})
+    sleep(0.5)
+    ok = picam2.autofocus_cycle()
+    pos = picam2.capture_metadata().get("LensPosition")
+    return pos if ok else None
+
+apply_focus()
+
+# ---------------------------------------------------------------- clock
+# Incubation day and run IDs come from the Pi's clock. Without internet and
+# without an RTC battery it can be wrong after a power cut, so capture refuses
+# when the clock is clearly behind the newest record.
+def clock_problem():
+    now = datetime.now()
+    if now.year < 2025:
+        return f"The Pi's clock says {now:%d %b %Y}, which can't be right."
+    with db() as con:
+        latest = max((r[0] for r in con.execute("""
+            SELECT MAX(started_at) FROM runs UNION ALL SELECT MAX(created_at) FROM eggs
+            UNION ALL SELECT MAX(created_at) FROM swipe_labels""") if r[0]), default=None)
+    if latest and now.isoformat(timespec="seconds") < latest[:19]:
+        return (f"The Pi's clock says {now:%d %b %Y %H:%M}, earlier than the last record "
+                f"({latest[:16].replace('T', ' ')}).")
+    return None
+
+def ntp_synced():
+    try:
+        out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+        return out == "yes" if out else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+# ---------------------------------------------------------------- backups
+# A background thread backs the database up once a day (see backup.py).
+BACKUP_EVERY = timedelta(hours=20)
+backup_state = {"last_result": None, "error": None}
+
+def backup_loop():
+    while True:
+        try:
+            _, when = backup.latest()
+            if when is None or datetime.now() - when > BACKUP_EVERY:
+                backup_state["last_result"] = backup.run()
+                backup_state["error"] = None
+        except Exception as e:
+            backup_state["error"] = str(e)
+            app.logger.exception("backup failed")
+        sleep(3600)
+
+# ---------------------------------------------------------------- PIN
+# With a PIN set, anyone on the Wi-Fi can look, but changing anything
+# (any POST) and downloading data needs the PIN once per phone.
+PIN_FREE   = {"login", "static"}
+PIN_GUARDS = {"export_csv", "backup_download"}
+login_fails = {"n": 0, "until": datetime.min}
+
+def pin_hash():
+    return settings.load().get("pin_hash")
+
+def unlocked():
+    h = pin_hash()
+    return not h or session.get("pin") == h[-16:]
+
 # ---------------------------------------------------------------- UI helpers
 # Templates live in templates/, styles in static/. No build step.
 
@@ -144,7 +229,20 @@ STATUS = {
 }
 
 app = Flask(__name__)
+app.secret_key = settings.secret_key()
+app.config.update(SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=timedelta(days=365))
 _verdicts = {}
+
+@app.before_request
+def require_pin():
+    if request.endpoint in PIN_FREE or unlocked():
+        return None
+    if request.method == "POST" or request.endpoint in PIN_GUARDS:
+        if request.is_json:
+            return {"error": "locked", "login": url_for("login")}, 401
+        back = request.referrer or request.full_path
+        return redirect(url_for("login", next=back))
+    return None
 
 def run_verdict(con, run):
     """Model verdict for a run, cached by run_id. None until a model exists."""
@@ -232,7 +330,9 @@ def group_by_angle(images):
 
 @app.context_processor
 def ui_globals():
-    return {"incubation_days": INCUBATION_DAYS, "nav": request.endpoint}
+    return {"incubation_days": INCUBATION_DAYS, "nav": request.endpoint,
+            "clock_warning": clock_problem(), "locked": not unlocked(),
+            "pin_set": bool(pin_hash())}
 
 def gen_frames():
     while True:
@@ -281,7 +381,9 @@ def candle():
     active = [e for e in eggs if e["active"]]
     chosen = request.args.get("egg") or (active[0]["egg_id"] if active else next_egg_id())
     return render_template("candle.html", eggs=active, chosen=chosen, calls=CALLS,
-                           red_on=red.value > 0, green_on=green.value > 0)
+                           red_on=red.value > 0, green_on=green.value > 0,
+                           has_af=HAS_AF, lens=settings.load().get("lens_position"),
+                           now=datetime.now(), msg=request.args.get("msg"))
 
 @app.route("/egg/new", methods=["GET", "POST"])
 def egg_new():
@@ -546,6 +648,8 @@ def led_toggle(colour):
 @app.route("/capture", methods=["POST"])
 def capture():
     f = request.form
+    if clock_problem():
+        return redirect(url_for("candle", egg=f.get("egg_id") or None, msg="clock"))
     egg_id = clean_id(f.get("egg_id"))
     angles = int(f.get("angles") or 4)
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -654,5 +758,126 @@ def export_csv():
         f'attachment; filename=solasuv_{date.today().isoformat()}.csv'
     return resp
 
+# ---------------------------------------------------------------- settings
+def safe_next(url):
+    return url if url and url.startswith("/") and not url.startswith("//") else \
+        (url if url and url.startswith(request.host_url) else url_for("index"))
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    nxt = request.values.get("next") or url_for("index")
+    err = None
+    if request.method == "POST":
+        if datetime.now() < login_fails["until"]:
+            err = "Too many wrong tries. Wait five minutes."
+        elif pin_hash() and check_password_hash(pin_hash(), request.form.get("pin", "")):
+            login_fails["n"] = 0
+            session.permanent = True
+            session["pin"] = pin_hash()[-16:]
+            return redirect(safe_next(nxt))
+        else:
+            sleep(1)
+            login_fails["n"] += 1
+            if login_fails["n"] >= 10:
+                login_fails.update(n=0, until=datetime.now() + timedelta(minutes=5))
+            err = "Wrong PIN."
+    return render_template("login.html", next=nxt, err=err)
+
+@app.route("/settings")
+def settings_page():
+    path, when = backup.latest()
+    return render_template("settings.html", s=settings.load(), has_af=HAS_AF,
+                           now=datetime.now(), ntp=ntp_synced(),
+                           backup_when=when, backup_state=backup_state,
+                           usbs=backup.usb_targets(), msg=request.args.get("msg"))
+
+@app.route("/settings/pin", methods=["POST"])
+def settings_pin():
+    f = request.form
+    if f.get("remove"):
+        settings.save(pin_hash=None)
+        session.pop("pin", None)
+        return redirect(url_for("settings_page", msg="pin_removed"))
+    pin = (f.get("pin") or "").strip()
+    if not re.fullmatch(r"\d{4,8}", pin) or pin != (f.get("pin2") or "").strip():
+        return redirect(url_for("settings_page", msg="pin_bad"))
+    h = generate_password_hash(pin)
+    settings.save(pin_hash=h)
+    session.permanent = True
+    session["pin"] = h[-16:]
+    return redirect(url_for("settings_page", msg="pin_set"))
+
+@app.route("/lock", methods=["POST"])
+def lock():
+    session.pop("pin", None)
+    return redirect(url_for("index"))
+
+@app.route("/focus", methods=["POST"])
+def focus():
+    back = request.form.get("back") or url_for("settings_page")
+    if not HAS_AF:
+        return redirect(back)
+    if request.form.get("auto"):
+        with hw_lock:
+            red.off(); green.on()
+            sleep(LED_SETTLE)
+            try:
+                pos = autofocus_on_egg()
+            finally:
+                green.off()
+        if pos is None:
+            apply_focus()      # put the saved position back
+            return redirect(safe_next(back) + ("&" if "?" in back else "?") + "msg=af_failed")
+    else:
+        try:
+            pos = float(request.form.get("lens_position", ""))
+        except ValueError:
+            return redirect(url_for("settings_page", msg="focus_bad"))
+        if not 0 <= pos <= 32:
+            return redirect(url_for("settings_page", msg="focus_bad"))
+    pos = round(float(pos), 2)
+    settings.save(lens_position=pos)
+    apply_focus(pos)
+    return redirect(safe_next(back) + ("&" if "?" in back else "?") + "msg=focus_saved")
+
+@app.route("/clock", methods=["POST"])
+def set_clock():
+    """Set the Pi's clock from the phone's. Needs passwordless sudo for date."""
+    try:
+        epoch = int(request.form["epoch_ms"]) // 1000
+    except (KeyError, ValueError):
+        abort(400)
+    if abs(epoch - datetime.now().timestamp()) < 60:
+        return redirect(url_for("settings_page", msg="clock_same"))
+    r = subprocess.run(["sudo", "-n", "date", "-s", f"@{epoch}"], capture_output=True, text=True)
+    if r.returncode != 0:
+        app.logger.warning("date -s failed: %s", r.stderr)
+        return redirect(url_for("settings_page", msg="clock_failed"))
+    subprocess.run(["sudo", "-n", "hwclock", "--systohc"], capture_output=True)  # Pi 5 RTC
+    return redirect(url_for("settings_page", msg="clock_set"))
+
+@app.route("/backup", methods=["POST"])
+def backup_now():
+    try:
+        backup_state["last_result"] = backup.run()
+        backup_state["error"] = None
+        msg = "backup_done"
+    except Exception as e:
+        backup_state["error"] = str(e)
+        msg = "backup_failed"
+    return redirect(url_for("settings_page", msg=msg))
+
+@app.route("/backup.db")
+def backup_download():
+    """A fresh, checked copy of the database, for keeping on a laptop."""
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    backup.snapshot(tmp)
+    resp = send_file(tmp, as_attachment=True,
+                     download_name=f"solasuv_{datetime.now():%Y%m%d_%H%M}.db")
+    resp.call_on_close(lambda: os.path.exists(tmp) and os.remove(tmp))
+    return resp
+
 if __name__ == "__main__":
+    threading.Thread(target=backup_loop, daemon=True).start()
     app.run(host="0.0.0.0", port=PORT, threaded=True)

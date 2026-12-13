@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Settings · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead"><div><h1>Rig settings</h1><div class="sub">Focus, clock, backups and the PIN. Stored on the Pi, not in the code.</div></div></div>
+{% set notes = {
+  'pin_set': 'PIN saved. This phone stays unlocked.',
+  'pin_removed': 'PIN removed. Anyone on the Wi-Fi can now make changes.',
+  'pin_bad': 'The PIN must be 4 to 8 digits, typed the same twice.',
+  'focus_saved': 'Focus saved. Every capture uses it from now on.',
+  'focus_bad': 'Focus must be a number of dioptres between 0 and 32.',
+  'af_failed': "Autofocus couldn't lock on. Check an egg is on the rollers and try again.",
+  'clock_set': "Clock set from this phone's time.",
+  'clock_same': "The Pi's clock already matches this phone to within a minute.",
+  'clock_failed': "Couldn't set the clock: the solasuv user needs passwordless sudo for date.",
+  'backup_done': 'Backup done.',
+  'backup_failed': 'Backup failed. See the error below.'} %}
+{% if msg in notes %}<div class="note">{{ notes[msg] }}</div>{% endif %}
+
+<div class="card">
+  <h2>Focus</h2>
+  {% if not has_af %}
+    <p class="muted">This camera reports no lens control, so there is nothing to set.</p>
+  {% else %}
+    <p>Saved position: <b>{{ s.lens_position if s.lens_position is not none else 'not set' }}</b>{% if s.lens_position %} dioptres (about {{ (100 / s.lens_position)|round(1) }} cm){% endif %}. Applied at start-up and used for every capture.</p>
+    <div class="btns">
+      <form method="post" action="/focus" data-busy="1" data-busy-title="Focusing…" data-busy-text="Green light on, finding the sharpest point on the egg.">
+        <input type="hidden" name="auto" value="1"><button class="btn primary">Autofocus on the egg now</button></form>
+    </div>
+    <form method="post" action="/focus" class="row" style="margin-top:10px;align-items:flex-end">
+      <div><label>Or type a position (from focus_window.py)</label>
+        <input name="lens_position" type="number" step="0.05" min="0" max="32" inputmode="decimal" value="{{ s.lens_position or '' }}"></div>
+      <div><button class="btn">Save</button></div>
+    </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Clock</h2>
+  <p>The Pi says <b>{{ now.strftime('%A %d %B %Y, %H:%M') }}</b>.
+    {% if ntp is sameas true %}Synced from the internet.{% elif ntp is sameas false %}Not synced from the internet: it relies on the Pi's own clock, which needs the RTC battery to survive a power cut.{% endif %}</p>
+  <form method="post" action="/clock" data-phone-time><input type="hidden" name="epoch_ms">
+    <button class="btn">Set it from this phone's time</button></form>
+</div>
+
+<div class="card">
+  <h2>Backups</h2>
+  <p>Last backup on the Pi: <b>{{ backup_when.strftime('%d %b %Y %H:%M') if backup_when else 'none yet' }}</b>. The app makes one every day and keeps the last 14.</p>
+  {% if usbs %}<p>USB backup: {{ usbs|join(', ') }}. Each backup also copies new images there.</p>
+  {% else %}<p class="muted">No USB stick found. Plug in a stick with a folder named <b>solasuv-backup</b> at the top to keep copies off the SD card.</p>{% endif %}
+  {% if backup_state.error %}<div class="note">Last error: {{ backup_state.error }}</div>{% endif %}
+  <div class="btns">
+    <form method="post" action="/backup" data-busy="1" data-busy-title="Backing up…" data-busy-text="Copying the database{{ ' and new images' if usbs }}."><button class="btn">Back up now</button></form>
+    <a class="btn" href="/backup.db">Download the database</a>
+    <a class="btn" href="/export.csv">Download CSV</a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>PIN</h2>
+  {% if pin_set %}<p>A PIN is set. {% if locked %}<a href="/login?next=/settings">Unlock</a> to change it.{% else %}This phone is unlocked.{% endif %}</p>{% else %}<p class="muted">No PIN yet: anyone on the Wi-Fi can add eggs, capture and record outcomes.</p>{% endif %}
+  {% if not locked %}
+  <form method="post" action="/settings/pin" class="row" style="align-items:flex-end">
+    <div><label>{{ 'New PIN' if pin_set else 'PIN' }} (4 to 8 digits)</label><input name="pin" type="password" inputmode="numeric" autocomplete="new-password" required></div>
+    <div><label>Same again</label><input name="pin2" type="password" inputmode="numeric" autocomplete="new-password" required></div>
+    <div><button class="btn primary">Save PIN</button></div>
+  </form>
+  {% if pin_set %}<div class="btns" style="margin-top:10px">
+    <form method="post" action="/lock"><button class="btn sm">Lock this phone</button></form>
+    <form method="post" action="/settings/pin" data-confirm="Remove the PIN? Anyone on the Wi-Fi could then make changes."><input type="hidden" name="remove" value="1"><button class="btn sm">Remove PIN</button></form>
+  </div>{% endif %}
+  {% endif %}
+</div>
+{% endblock %}

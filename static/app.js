@@ -23,3 +23,7 @@ window.addEventListener("pageshow", function () {
   if (b) b.classList.remove("show");
   document.querySelectorAll("form[data-busy] button").forEach(function (x) { x.disabled = false; });
 });
+// Forms that set the Pi's clock send this device's time at the moment of the tap.
+document.addEventListener("submit", function (e) {
+  if (e.target.hasAttribute("data-phone-time")) e.target.elements.epoch_ms.value = Date.now();
+}, true);

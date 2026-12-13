@@ -18,10 +18,13 @@
     <a href="/" class="{{ 'on' if nav == 'index' or nav == 'egg_page' }}">Eggs</a>
     <a href="/egg/new" class="{{ 'on' if nav == 'egg_new' }}">Add eggs</a>
     <a href="/review" class="{{ 'on' if nav == 'review' }}">Review</a>
+    <a href="/settings" class="icon {{ 'on' if nav == 'settings_page' }}" title="{{ 'Locked: tap to see settings' if locked else 'Rig settings' }}" aria-label="Rig settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-4px">{% if locked %}<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>{% else %}<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>{% endif %}</svg></a>
     <a href="/candle" class="cta">Candle</a>
   </nav>
 </div></header>
 <main class="wrap">
+{% if clock_warning %}<form class="note" method="post" action="/clock" data-phone-time>{{ clock_warning }} Capture is paused until it's fixed.
+  <input type="hidden" name="epoch_ms"> <button class="btn sm">Use this phone's time</button></form>{% endif %}
 {% block body %}{% endblock %}
 </main>
 <div class="busy" id="busy"><div><div class="glow"></div>

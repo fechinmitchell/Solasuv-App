@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Unlock · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead"><div><h1>Enter the PIN</h1><div class="sub">Anyone on the Wi-Fi can look. Changing anything needs the PIN, once on each phone.</div></div></div>
+<form class="card" method="post" action="/login" style="max-width:360px">
+  {% if err %}<div class="note">{{ err }}</div>{% endif %}
+  <input type="hidden" name="next" value="{{ next }}">
+  <label for="pin">PIN</label>
+  <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="current-password" autofocus required>
+  <button class="btn primary block" style="margin-top:14px">Unlock</button>
+</form>
+{% endblock %}

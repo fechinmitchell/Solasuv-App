@@ -2,6 +2,9 @@
 {% block title %}Candle · Solasuv{% endblock %}
 {% block body %}
 <div class="pagehead"><div><h1>Candle</h1><div class="sub">Put the egg on the rollers, pick it, press the button.</div></div></div>
+{% if msg == 'clock' %}<div class="note">Not captured: the Pi's clock looks wrong, so the day and run ID would be wrong too. Fix it with the button above, then capture again.</div>{% endif %}
+{% if msg == 'focus_saved' %}<div class="note">Focus saved at {{ lens }} dioptres. Every capture uses it from now on.</div>{% endif %}
+{% if msg == 'af_failed' %}<div class="note">Autofocus couldn't lock on. Check an egg is on the rollers and try again, or set the number in <a href="/settings">Settings</a>.</div>{% endif %}
 <div class="candle">
   <div>
     <div class="feed"><span class="live">LIVE</span><img src="/stream" alt="Live camera"></div>
@@ -17,6 +20,13 @@
       <div class="btns" style="margin-top:10px">
         <form method="post" action="/spin" data-busy="1"><button class="btn sm">Spin one turn</button></form>
         <form method="post" action="/selftest" data-busy="1"><button class="btn sm">Test lights + motor</button></form>
+        {% if has_af %}<form method="post" action="/focus" data-busy="1" data-busy-title="Focusing…" data-busy-text="Green light on, finding the sharpest point on the egg.">
+          <input type="hidden" name="auto" value="1"><input type="hidden" name="back" value="/candle?egg={{ chosen }}">
+          <button class="btn sm">Autofocus on this egg</button></form>{% endif %}
+      </div>
+      <div class="muted" style="margin-top:8px">
+        Focus: {% if not has_af %}this camera has no autofocus{% elif lens is none %}<b>not set</b>, so captures may be soft. Put an egg on and press Autofocus.{% else %}{{ lens }} dioptres (saved){% endif %}
+        · Pi time {{ now.strftime('%d %b %Y %H:%M') }}
       </div>
     </details>
   </div>

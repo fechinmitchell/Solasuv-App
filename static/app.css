@@ -29,7 +29,8 @@ a{color:inherit}
 .tabs .cta:hover{color:#1f1c18;filter:brightness(1.05)}
 @media (max-width:600px){
   .tabs{position:fixed;left:0;right:0;bottom:0;margin:0;background:#1f1c18;justify-content:space-around;padding:8px 8px calc(8px + env(safe-area-inset-bottom));border-top:1px solid #333}
-  .tabs a{flex:1;text-align:center;padding:10px 4px}
+  .tabs a{flex:1;text-align:center;padding:10px 4px;white-space:nowrap}
+  .tabs a.icon{flex:0 0 44px}
 }
 
 /* type */
