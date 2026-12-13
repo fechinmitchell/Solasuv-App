@@ -13,6 +13,11 @@
   <div class="stat"><b>{{ stats.removed }}</b><span>Removed</span></div>
 </div>
 
+{% if stats.review %}
+<a class="reviewcta" href="/review"><div><b>{{ stats.review }} candling{{ 's' if stats.review != 1 }} to swipe</b>
+  <div class="muted">Right for developing, left if not. Each swipe teaches the model.</div></div><span class="btn sm amber">Review</span></a>
+{% endif %}
+
 {% if flagged %}
 <div class="flag">
   <h3>{{ flagged|length }} egg{{ 's' if flagged|length != 1 }} to take out</h3>

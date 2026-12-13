@@ -2,6 +2,8 @@
 document.addEventListener("submit", function (e) {
   var f = e.target;
   if (f.dataset.busy) {
+    if (f.dataset.busyTitle) document.getElementById("busy-title").textContent = f.dataset.busyTitle;
+    if (f.dataset.busyText) document.getElementById("busy-text").textContent = f.dataset.busyText;
     document.getElementById("busy").classList.add("show");
     f.querySelectorAll("button").forEach(function (b) { b.disabled = true; });
   }
@@ -14,4 +16,10 @@ document.addEventListener("change", function (e) {
     var info = document.getElementById("egg-info");
     if (info && o) info.textContent = o.dataset.info || "";
   }
+});
+// Coming back to a page from the back/forward cache: hide a stale busy overlay.
+window.addEventListener("pageshow", function () {
+  var b = document.getElementById("busy");
+  if (b) b.classList.remove("show");
+  document.querySelectorAll("form[data-busy] button").forEach(function (x) { x.disabled = false; });
 });

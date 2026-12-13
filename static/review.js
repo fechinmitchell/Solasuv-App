@@ -5,6 +5,8 @@
   var deck = document.getElementById("deck");
   var done = document.getElementById("done");
   var undoBtn = document.getElementById("undo");
+  var leftEl = document.getElementById("n-left");
+  var remaining = parseInt(leftEl.dataset.total, 10) || cards.length;
   var history = [];   // [{id, card}]
   var busy = false;
   var THRESHOLD = 90; // px of drag that counts as a swipe
@@ -25,7 +27,7 @@
       var el = document.getElementById("n-" + k);
       if (el) el.textContent = counts[k];
     }
-    document.getElementById("n-left").textContent = cards.length;
+    leftEl.textContent = remaining;
   }
 
   function shot(src, light) {
@@ -84,6 +86,8 @@
   }
 
   function render() {
+    // This page holds a batch; fetch the next one once it runs out.
+    if (!cards.length && remaining > 0) { location.reload(); return; }
     deck.querySelectorAll(".swipe").forEach(function (n) { n.remove(); });
     done.hidden = cards.length > 0;
     document.getElementById("swipebtns").classList.toggle("off", !cards.length);
@@ -108,7 +112,10 @@
     var card = cards[0];
     busy = true;
     var dx = label === "developing" ? 1 : label === "not_developing" ? -1 : 0;
+    if (navigator.vibrate) navigator.vibrate(12);
     if (el) {
+      var st = el.querySelector(dx > 0 ? ".stamp.yes" : ".stamp.no");
+      if (dx) st.style.opacity = 1;
       el.style.transition = "transform .3s ease-out, opacity .3s";
       el.style.transform = dx
         ? "translate(" + dx * 140 + "%, 0) rotate(" + dx * 18 + "deg)"
@@ -119,6 +126,7 @@
       .then(function (res) {
         history.push({id: res.id, card: card});
         cards.shift();
+        remaining = Math.max(0, remaining - 1);
         setCounts(res.counts);
       })
       .catch(function () { alertBox("Couldn't save that swipe. Check the rig is on and try again."); })
@@ -133,6 +141,7 @@
       .then(function (res) {
         history.pop();
         cards.unshift(last.card);
+        remaining += 1;
         setCounts(res.counts);
       })
       .catch(function () { alertBox("Couldn't undo. Try again."); })

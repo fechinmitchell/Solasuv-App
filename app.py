@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Solasuv App - candling rig control + dataset capture."""
-import io, os, re, csv, sqlite3, threading
+import io, os, re, csv, sys, glob, json, sqlite3, subprocess, threading
 from contextlib import contextmanager
 from time import sleep
 from datetime import datetime, date
@@ -250,11 +250,13 @@ def index():
     show = request.args.get("show", "active")
     with db() as con:
         eggs = [egg_summary(con, e) for e in con.execute("SELECT * FROM eggs ORDER BY egg_id")]
+        n_review = to_review(con)
     stats = {
         "active":  sum(e["active"] for e in eggs),
         "remove":  sum(e["remove"] for e in eggs),
         "hatched": sum(e["status"] == "hatched" for e in eggs),
         "removed": sum(e["status"] == "removed" for e in eggs),
+        "review":  n_review,
     }
     flagged = [e for e in eggs if e["remove"]]
     if show == "finished":
@@ -336,6 +338,10 @@ def egg_page(egg_id):
             d["angles"] = group_by_angle(imgs)
             d["nimages"] = len(imgs)
             d["verdict"] = run_verdict(con, r)
+            sw = con.execute("""SELECT label FROM swipe_labels WHERE run_id=?
+                                AND undone_at IS NULL ORDER BY id DESC LIMIT 1""",
+                             (r["run_id"],)).fetchone()
+            d["swipe"] = sw["label"] if sw else None
             runs.append(d)
     return render_template("egg.html", egg=summary, runs=runs, outcome=outcome,
                            outcomes=OUTCOMES, calls=[c for c in CALLS if c],
@@ -393,14 +399,16 @@ def outcome_save(egg_id):
 # skip = unsure. Every swipe is a new swipe_labels row; undo only stamps
 # undone_at. Nothing here touches runs.human_call or outcomes.
 
-def review_queue(con, limit=200):
-    runs = con.execute("""
-        SELECT r.run_id, r.egg_id, r.started_at, r.incubation_day FROM runs r
+UNLABELLED = """
+        FROM runs r
         WHERE EXISTS (SELECT 1 FROM images i WHERE i.run_id = r.run_id
                       AND i.light IN ('green','red','white'))
           AND NOT EXISTS (SELECT 1 FROM swipe_labels s WHERE s.run_id = r.run_id
-                          AND s.undone_at IS NULL)
-        ORDER BY r.started_at DESC LIMIT ?""", (limit,)).fetchall()
+                          AND s.undone_at IS NULL)"""
+
+def review_queue(con, limit=100):
+    runs = con.execute("SELECT r.run_id, r.egg_id, r.started_at, r.incubation_day"
+                       + UNLABELLED + " ORDER BY r.started_at DESC LIMIT ?", (limit,)).fetchall()
     cards = []
     for r in runs:
         angles = {}
@@ -425,7 +433,81 @@ def review():
     with db() as con:
         cards = review_queue(con)
         counts = label_counts(con)
-    return render_template("review.html", cards=cards, counts=counts)
+        remaining = to_review(con)
+    return render_template("review.html", cards=cards, counts=counts, remaining=remaining)
+
+def to_review(con):
+    return con.execute("SELECT COUNT(*) c" + UNLABELLED).fetchone()["c"]
+
+# ---------------------------------------------------------------- training
+# Runs train.py in a subprocess so the phone can kick it off. Output of the
+# last run is kept next to the models (outside the repo).
+MODEL_DIR  = os.path.join(DATA_DIR, "models")
+TRAIN_LOG  = os.path.join(MODEL_DIR, "last_train.txt")
+train_lock = threading.Lock()
+
+def train_readiness(con):
+    swipes = con.execute("""
+        SELECT s.label, COALESCE(e.batch, e.set_date, 'unknown') clutch FROM swipe_labels s
+        JOIN eggs e ON e.egg_id = s.egg_id
+        WHERE s.undone_at IS NULL AND s.label != 'unsure'
+          AND s.id = (SELECT MAX(id) FROM swipe_labels t WHERE t.run_id = s.run_id
+                      AND t.undone_at IS NULL)""").fetchall()
+    outs = con.execute("""
+        SELECT o.outcome, COALESCE(e.batch, e.set_date, 'unknown') clutch FROM outcomes o
+        JOIN eggs e ON e.egg_id = o.egg_id
+        WHERE o.outcome IN ('hatched','infertile','quitter','dead-in-shell')""").fetchall()
+    def summary(rows, pos):
+        p = sum(r[0] in pos for r in rows)
+        clutches = sorted({r["clutch"] for r in rows})
+        n = len(rows)
+        ready = n >= 10 and 0 < p < n and len(clutches) >= 2
+        return {"n": n, "pos": p, "neg": n - p, "clutches": clutches, "ready": ready}
+    return {"swipe": summary(swipes, ("developing",)),
+            "outcome": summary(outs, ("hatched",))}
+
+def last_report():
+    reports = sorted(glob.glob(os.path.join(MODEL_DIR, "*_report_*.json")))
+    if not reports:
+        return None
+    try:
+        with open(reports[-1]) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+@app.route("/train", methods=["GET", "POST"])
+def train_page():
+    ran = False
+    if request.method == "POST":
+        target = "outcome" if request.form.get("target") == "outcome" else "swipe"
+        cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "train.py"),
+               "--target", target]
+        if request.form.get("no_day"):
+            cmd.append("--no-day")
+        if not train_lock.acquire(blocking=False):
+            return redirect(url_for("train_page", msg="busy"))
+        try:
+            os.makedirs(MODEL_DIR, exist_ok=True)
+            try:
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+                out = p.stdout + (("\n" + p.stderr) if p.stderr else "")
+            except subprocess.TimeoutExpired:
+                out = "Training took longer than 30 minutes and was stopped."
+            with open(TRAIN_LOG, "w") as fh:
+                fh.write(f"{datetime.now().isoformat(timespec='seconds')}  {target}\n\n{out}")
+        finally:
+            train_lock.release()
+        ran = True
+    log = None
+    if os.path.exists(TRAIN_LOG):
+        with open(TRAIN_LOG) as fh:
+            log = fh.read()
+    with db() as con:
+        ready = train_readiness(con)
+        remaining = to_review(con)
+    return render_template("train.html", ready=ready, log=log, ran=ran, report=last_report(),
+                           remaining=remaining, msg=request.args.get("msg"))
 
 @app.route("/review/label", methods=["POST"])
 def review_label():

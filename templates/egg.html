@@ -71,6 +71,11 @@
         <p class="muted">Veins and a dark spot mean developing. Clear means nothing inside. A blood ring means dead.</p>
         {% else %}<span class="muted">None recorded</span>{% endif %}
       </div>
+      <div style="margin-top:14px">
+        <h2 style="margin-bottom:6px">Your swipe</h2>
+        {% if latest.swipe %}<span class="chip t-{{ {'developing':'good','not_developing':'bad'}.get(latest.swipe, 'warn') }}">{{ {'developing':'Developing','not_developing':'Not developing','unsure':"Can't tell"}[latest.swipe] }}</span>
+        {% else %}<a class="muted" href="/review">Not swiped yet</a>{% endif %}
+      </div>
     </div>
   </div>
 </div>

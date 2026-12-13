@@ -21,7 +21,7 @@ experiment.
 |---|---|
 | `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export. Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
 | `verdict.py` | Model hook. `predict(run, images, run_dir)` returns `None` until a model exists, then a dict with `status` (developing/clear/dead), `confidence`, `day_estimate`, `model`. app.py calls it per run and caches by run_id. `available()` switches the "no model yet" copy. |
-| `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. |
+| `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. `static/manifest.json` + `icon.svg` let phones add it to the home screen. |
 | `train.py` | Trains logistic regression and a random forest on per-run green/red image stats (centre-crop brightness, spread, dark/blown fractions, edge strength, red/green ratio, optional incubation day). `--target swipe` (default, swipe labels) or `--target outcome` (hatched vs infertile/quitter/dead-in-shell). Scores leave-one-clutch-out only (clutch = batch, else set date); refuses with fewer than 2 clutches. Saves `.pkl` models and a JSON report to `~/solasuv/models/`. Opens the DB read-only. Not wired into verdict.py yet. |
 | `migrate.py` | Holds `add_label_tables()` (the `swipe_labels` table; app.py calls it on start) and a one-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only creates and inserts, never updates. Needs the DB to exist (start the app once first). |
 | `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
@@ -85,13 +85,17 @@ constants in app.py. `/egg/new` on an existing ID only fills blank fields.
 `/candle` live view + big capture button + rig tools · `/stream` MJPEG ·
 `/eggs` redirects to `/?show=all` · `/egg/new` add eggs (`?id=` prefills) ·
 `/egg/<id>` latest result card, verdict slot, your call, remove prompt,
-earlier runs, outcome form · `POST /run/<run_id>/call` sets a blank human
-call (never overwrites) · `POST /outcome/<id>` · `POST /capture` ·
+earlier runs, your swipe, outcome form · `POST /run/<run_id>/call` sets a blank human
+call (never overwrites) · `POST /outcome/<id>` only fills blank outcome fields and
+appends notes (never overwrites) · `POST /capture` ·
 `POST /led/<red|green>` toggle ·
 `POST /spin` one full turn · `POST /selftest` LEDs + motor ·
 `/review` swipe screen (one card per unlabelled run, green + red side by side,
 tap to change angle, right = developing, left = not developing, skip = unsure,
-undo; JS in `static/review.js`) · `POST /review/label` · `POST /review/undo` ·
+undo; JS in `static/review.js`; loads 100 at a time) · `POST /review/label` ·
+`POST /review/undo` · `/train` label readiness, last held-out scores, Train
+buttons that run train.py in a subprocess (one at a time, output kept in
+`~/solasuv/models/last_train.txt`) ·
 `/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run,
 outcome and current swipe label.
 

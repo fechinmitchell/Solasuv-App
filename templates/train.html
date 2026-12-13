@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Train · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead">
+  <div><h1>Train the model</h1><div class="sub">Simple models first: logistic regression and a random forest. Each is only scored on a clutch it never saw.</div></div>
+</div>
+{% if msg == 'busy' %}<div class="note">Training is already running. Give it a minute and refresh.</div>{% endif %}
+
+<div class="trainopts">
+{% for key, title, pos, neg, how in [
+    ('swipe', 'From your swipes', 'developing', 'not developing', 'Swipe more candlings on the Review tab.'),
+    ('outcome', 'From hatch outcomes', 'hatched', 'infertile or died', 'Record outcomes as eggs hatch or come out.')] %}
+  {% set r = ready[key] %}
+  <form class="card" method="post" action="/train" data-busy="1" data-busy-title="Training…" data-busy-text="Crunching the images. This can take a few minutes on the Pi.">
+    <input type="hidden" name="target" value="{{ key }}">
+    <h2>{{ title }}</h2>
+    <div class="trainstats">
+      <div><b>{{ r.pos }}</b><span>{{ pos }}</span></div>
+      <div><b>{{ r.neg }}</b><span>{{ neg }}</span></div>
+      <div><b>{{ r.clutches|length }}</b><span>clutch{{ 'es' if r.clutches|length != 1 }}</span></div>
+    </div>
+    {% if r.ready %}
+      <button class="btn primary block">Train now</button>
+    {% else %}
+      <div class="need">
+        <div class="{{ 'ok' if r.n >= 10 }}">At least 10 labelled ({{ r.n }})</div>
+        <div class="{{ 'ok' if r.pos and r.neg }}">Some of each kind</div>
+        <div class="{{ 'ok' if r.clutches|length >= 2 }}">At least 2 clutches, so one can be held back for testing</div>
+      </div>
+      <p class="muted">{{ how }}</p>
+      <button class="btn block" disabled>Not enough labels yet</button>
+    {% endif %}
+  </form>
+{% endfor %}
+</div>
+{% if remaining %}<p class="muted"><a href="/review">{{ remaining }} candling{{ 's' if remaining != 1 }} still waiting for a swipe</a></p>{% endif %}
+
+{% if report %}
+<div class="card">
+  <h2>Last result · {{ report.trained_at[:16]|replace('T', ' ') }} · {{ 'swipes' if report.target == 'swipe' else 'outcomes' }}</h2>
+  <p class="sub">Scored on clutches the model never trained on ({{ report.clutches|join(', ') }}), {{ report.n_runs }} candlings.</p>
+  {% for name, h in report.held_out.items() %}
+  {% set c = h.confusion %}
+  <div class="score">
+    <div><b>{{ 'Logistic regression' if name == 'logreg' else 'Random forest' }}</b>
+      <span class="muted">{{ (h.balanced_accuracy * 100)|round|int }}% balanced accuracy</span></div>
+    <div class="bar"><i style="width:{{ (h.balanced_accuracy * 100)|round|int }}%"></i></div>
+    <div class="muted">Bad eggs caught {{ c.tn }} of {{ c.tn + c.fp }} · good eggs wrongly flagged {{ c.fn }} of {{ c.fn + c.tp }}</div>
+  </div>
+  {% endfor %}
+  <p class="muted">50% is a coin flip. The model isn't used for egg verdicts yet; once it scores well on a new clutch it can be switched on.</p>
+</div>
+{% endif %}
+
+{% if log %}
+<details class="card" {{ 'open' if ran }}>
+  <summary class="muted" style="cursor:pointer">Full output of the last run</summary>
+  <pre class="log">{{ log }}</pre>
+</details>
+{% endif %}
+{% endblock %}
