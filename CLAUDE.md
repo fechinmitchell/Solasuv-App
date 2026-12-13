@@ -22,7 +22,8 @@ experiment.
 | `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export. Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
 | `verdict.py` | Model hook. `predict(run, images, run_dir)` returns `None` until a model exists, then a dict with `status` (developing/clear/dead), `confidence`, `day_estimate`, `model`. app.py calls it per run and caches by run_id. `available()` switches the "no model yet" copy. |
 | `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. |
-| `migrate.py` | One-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only inserts, never updates. Needs the DB to exist (start the app once first). |
+| `train.py` | Trains logistic regression and a random forest on per-run green/red image stats (centre-crop brightness, spread, dark/blown fractions, edge strength, red/green ratio, optional incubation day). `--target swipe` (default, swipe labels) or `--target outcome` (hatched vs infertile/quitter/dead-in-shell). Scores leave-one-clutch-out only (clutch = batch, else set date); refuses with fewer than 2 clutches. Saves `.pkl` models and a JSON report to `~/solasuv/models/`. Opens the DB read-only. Not wired into verdict.py yet. |
+| `migrate.py` | Holds `add_label_tables()` (the `swipe_labels` table; app.py calls it on start) and a one-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only creates and inserts, never updates. Needs the DB to exist (start the app once first). |
 | `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
 | `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
 | `focus_diag.py` | Checks whether the lens actually moves. Lists the camera's Af/Lens controls, sets several manual positions and prints asked vs reported LensPosition and sharpness, then runs one autofocus cycle. Saves to `~/solasuv/focus_diag/`. Room light, no LEDs. |
@@ -65,6 +66,10 @@ Constants are at the top of each script; there is no config file or env vars.
 - `runs` (run_id PK, egg_id, started_at, incubation_day, human_call, weight_g, notes)
 - `images` (id PK, run_id, egg_id, angle, light, filename, captured_at)
 - `outcomes` (egg_id PK, outcome, hatch_date, sex, breakout_confirmed, notes, recorded_at)
+- `swipe_labels` (id PK, run_id, egg_id, label, created_at, undone_at), created by
+  `migrate.add_label_tables()`. Labels from `/review`: developing, not_developing,
+  unsure. Append-only; undo sets `undone_at`. The current label for a run is its
+  newest row with `undone_at` NULL. Separate from `runs.human_call` and `outcomes`.
 
 Outcomes: hatched, dead-in-shell, quitter, infertile, contaminated.
 Human calls: developing, clear, dead, unsure (or blank).
@@ -84,8 +89,11 @@ earlier runs, outcome form · `POST /run/<run_id>/call` sets a blank human
 call (never overwrites) · `POST /outcome/<id>` · `POST /capture` ·
 `POST /led/<red|green>` toggle ·
 `POST /spin` one full turn · `POST /selftest` LEDs + motor ·
-`/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run
-and outcome.
+`/review` swipe screen (one card per unlabelled run, green + red side by side,
+tap to change angle, right = developing, left = not developing, skip = unsure,
+undo; JS in `static/review.js`) · `POST /review/label` · `POST /review/undo` ·
+`/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run,
+outcome and current swipe label.
 
 ## Dependencies
 
@@ -93,7 +101,7 @@ On the Pi, from apt (system Python, no venv; picamera2 and libcamera are not
 reliably pip-installable):
 
 ```
-sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy python3-pil
+sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy python3-pil python3-sklearn
 ```
 
 - app.py: flask, picamera2, gpiozero
@@ -101,6 +109,7 @@ sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy 
 - focus_diag.py, focus_window.py: picamera2, libcamera, numpy
 - focus_check.py: numpy, Pillow
 - migrate.py: standard library only
+- train.py: numpy, Pillow, scikit-learn
 - deploy.sh (dev machine): bash, rsync, ssh, mDNS for `solasuv.local`
 
 ## Run commands
@@ -126,6 +135,9 @@ sudo systemctl start solasuv
 
 # import pre-database captures (safe to repeat)
 python3 migrate.py
+
+# train on swipe labels or outcomes (no need to stop the app)
+python3 train.py                  # or --target outcome, --no-day
 ```
 
 ## What breaks off the Pi
@@ -140,14 +152,12 @@ python3 migrate.py
   `/home/solasuv/solasuv-app` and `/usr/bin/python3` with the apt packages.
 - `deploy.sh` assumes SSH to `solasuv@solasuv.local` and passwordless sudo for
   `systemctl` / `journalctl`.
-- Portable: `migrate.py` and `focus_check.py` (they only need the
+- Portable: `migrate.py`, `train.py` and `focus_check.py` (they only need the
   `~/solasuv/...` folders to exist).
 - No hardcoded `/home/pi` paths anywhere; data paths use `~`.
 
 ## Known gaps
 
-- There is no `.gitignore`, so nothing stops images, CSVs or the DB being
-  committed by accident.
 - `app.py` never sets `LensPosition`/`AfMode`, so the focus found with the
   focus tools is not applied to real captures.
 - The web app has no auth and listens on 0.0.0.0:8000.
