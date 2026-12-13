@@ -7,6 +7,9 @@
 *.sqlite
 *.pkl
 *.joblib
+*.pt
+*.pth
+*.onnx
 models/
 .env
 __pycache__/
