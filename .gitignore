@@ -1,0 +1,12 @@
+# Never commit data, models or secrets
+*.jpg
+*.jpeg
+*.png
+*.csv
+*.db
+*.sqlite
+*.pkl
+*.joblib
+models/
+.env
+__pycache__/
