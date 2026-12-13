@@ -356,14 +356,36 @@ def run_call(run_id):
 
 @app.route("/outcome/<egg_id>", methods=["POST"])
 def outcome_save(egg_id):
+    """Record an outcome. An outcome is a label: once a field is set it is
+    never overwritten. Saving again only fills blank fields, ticks
+    'confirmed' if it wasn't, and appends new notes."""
     f = request.form
+    outcome = f.get("outcome") if f.get("outcome") in OUTCOMES else None
+    vals = (outcome, f.get("hatch_date") or None,
+            f.get("sex") if f.get("sex") in ("female", "male") else None)
+    confirmed = 1 if f.get("breakout_confirmed") else 0
+    notes = (f.get("notes") or "").strip() or None
+    now = datetime.now().isoformat(timespec="seconds")
     with db() as con:
-        con.execute("""INSERT OR REPLACE INTO outcomes
-            (egg_id,outcome,hatch_date,sex,breakout_confirmed,notes,recorded_at)
-            VALUES (?,?,?,?,?,?,?)""",
-            (egg_id, f.get("outcome") or None, f.get("hatch_date") or None,
-             f.get("sex") or None, 1 if f.get("breakout_confirmed") else 0,
-             f.get("notes"), datetime.now().isoformat(timespec="seconds")))
+        if not con.execute("SELECT 1 FROM eggs WHERE egg_id=?", (egg_id,)).fetchone():
+            abort(404)
+        cur = con.execute("SELECT * FROM outcomes WHERE egg_id=?", (egg_id,)).fetchone()
+        if not cur:
+            if any(vals) or confirmed or notes:
+                con.execute("""INSERT INTO outcomes
+                    (egg_id,outcome,hatch_date,sex,breakout_confirmed,notes,recorded_at)
+                    VALUES (?,?,?,?,?,?,?)""", (egg_id,) + vals + (confirmed, notes, now))
+        else:
+            old_notes = cur["notes"] or ""
+            if notes and notes not in old_notes:
+                notes = f"{old_notes}\n{notes}" if old_notes else notes
+            else:
+                notes = cur["notes"]
+            con.execute("""UPDATE outcomes SET
+                outcome=COALESCE(outcome,?), hatch_date=COALESCE(hatch_date,?),
+                sex=COALESCE(sex,?), breakout_confirmed=MAX(COALESCE(breakout_confirmed,0),?),
+                notes=?, recorded_at=COALESCE(recorded_at,?) WHERE egg_id=?""",
+                vals + (confirmed, notes, now, egg_id))
     return redirect(url_for("egg_page", egg_id=egg_id))
 
 # ---------------------------------------------------------------- swipe review

@@ -97,22 +97,30 @@
 
 <div class="card">
   <h2>Outcome</h2>
+  {% set o = outcome %}
   <form method="post" action="/outcome/{{ egg.egg_id }}">
     <div class="row">
       <div><label>What happened</label>
-        <select name="outcome"><option value="">Not known yet</option>
-          {% for o in outcomes %}<option value="{{ o }}" {{ 'selected' if outcome and outcome.outcome == o }}>{{ o }}</option>{% endfor %}</select></div>
-      <div><label>Hatch date</label><input name="hatch_date" type="date" value="{{ outcome.hatch_date if outcome and outcome.hatch_date else '' }}"></div>
+        {% if o and o.outcome %}<div class="locked">{{ o.outcome|replace('-', ' ')|capitalize }}</div>
+        {% else %}<select name="outcome"><option value="">Not known yet</option>
+          {% for oc in outcomes %}<option value="{{ oc }}">{{ oc }}</option>{% endfor %}</select>{% endif %}</div>
+      <div><label>Hatch date</label>
+        {% if o and o.hatch_date %}<div class="locked">{{ o.hatch_date }}</div>
+        {% else %}<input name="hatch_date" type="date">{% endif %}</div>
     </div>
     <div class="row">
       <div><label>Sex (if known)</label>
-        <select name="sex"><option value="">–</option>
-          {% for s in ['female','male'] %}<option {{ 'selected' if outcome and outcome.sex == s }}>{{ s }}</option>{% endfor %}</select></div>
-      <div><label>&nbsp;</label><label class="check"><input type="checkbox" name="breakout_confirmed" value="1" {{ 'checked' if outcome and outcome.breakout_confirmed }}> Confirmed by breaking it open</label></div>
+        {% if o and o.sex %}<div class="locked">{{ o.sex }}</div>
+        {% else %}<select name="sex"><option value="">–</option><option>female</option><option>male</option></select>{% endif %}</div>
+      <div><label>&nbsp;</label>
+        {% if o and o.breakout_confirmed %}<div class="locked">Confirmed by breaking it open</div>
+        {% else %}<label class="check"><input type="checkbox" name="breakout_confirmed" value="1"> Confirmed by breaking it open</label>{% endif %}</div>
     </div>
-    <label>Notes</label><textarea name="notes" rows="2">{{ outcome.notes if outcome and outcome.notes else '' }}</textarea>
+    {% if o and o.notes %}<label>Notes so far</label><div class="locked notes">{{ o.notes }}</div>{% endif %}
+    <label>{{ 'Add a note' if o and o.notes else 'Notes' }}</label><textarea name="notes" rows="2"></textarea>
     <button class="btn primary" style="margin-top:12px">Save outcome</button>
-    <p class="muted">Breaking it open is the only way to tell truly infertile from a very early death.</p>
+    <p class="muted">{% if o and o.outcome %}Recorded outcomes are kept as they are, so the training data stays honest. You can still fill in anything left blank or add a note.
+    {% else %}Breaking it open is the only way to tell truly infertile from a very early death.{% endif %}</p>
   </form>
 </div>
 

@@ -189,3 +189,5 @@ dl.kv dt{color:var(--ink3)}dl.kv dd{margin:0}
 .round.no{color:var(--bad);border:3px solid var(--bad-soft)}
 .round:active{transform:scale(.94)}
 @media (max-width:600px){.swipe{padding:8px}.swipe .pair{gap:6px}.swipe .shot img,.swipe .shot.missing{aspect-ratio:3/4}.stamp{font-size:15px;top:16px}.stamp.yes{left:14px}.stamp.no{right:14px}.tally{font-size:13px;gap:6px}.round{width:60px;height:60px}.swipebtns{gap:10px;margin-top:16px}}
+.locked{padding:11px 12px;border-radius:10px;background:var(--soft);font-weight:600;min-height:44px}
+.locked.notes{white-space:pre-line;font-weight:400}
