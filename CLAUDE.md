@@ -23,6 +23,7 @@ experiment.
 | `verdict.py` | Model hook. `predict(run, images, run_dir)` returns `None` until a model exists, then a dict with `status` (developing/clear/dead), `confidence`, `day_estimate`, `model`. app.py calls it per run and caches by run_id. `available()` switches the "no model yet" copy. |
 | `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. `static/manifest.json` + `icon.svg` let phones add it to the home screen. |
 | `train.py` | Trains logistic regression and a random forest on per-run green/red image stats (centre-crop brightness, spread, dark/blown fractions, edge strength, red/green ratio, optional incubation day). `--target swipe` (default, swipe labels) or `--target outcome` (hatched vs infertile/quitter/dead-in-shell). Scores leave-one-clutch-out only (clutch = batch, else set date); refuses with fewer than 2 clutches. Saves `.pkl` models and a JSON report to `~/solasuv/models/`. Opens the DB read-only. Not wired into verdict.py yet. |
+| `train_cnn.py` | Small pretrained CNN (MobileNetV3-Small, torchvision) on the same labels. Each angle's green + red shots become one RGB picture (R=red, G=green, B=mean), centre-cropped like train.py. `--mode embed` (default: frozen network, logistic regression on the averaged embeddings + incubation day) or `--mode finetune` (retrains the last 3 blocks). Scores leave-one-clutch-out next to train.py's logreg/forest on the same runs and folds, and reports bad eggs caught at a cut-off that flags at most 2% of good eggs. Refuses below 300 labelled eggs, 3 clutches or 30 eggs per side; `--force` is a dry run that saves nothing. Report marks `deployable` only if the data gates pass, it beats the baseline and the 2% gate holds. `--check` tests the torch install and speed. Saves to `~/solasuv/models/`. Not wired into verdict.py (`predict_run()` is there for when it is). |
 | `migrate.py` | Holds `add_label_tables()` (the `swipe_labels` table; app.py calls it on start) and a one-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only creates and inserts, never updates. Needs the DB to exist (start the app once first). |
 | `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
 | `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
@@ -114,6 +115,10 @@ sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy 
 - focus_check.py: numpy, Pillow
 - migrate.py: standard library only
 - train.py: numpy, Pillow, scikit-learn
+- train_cnn.py: train.py's packages plus torch + torchvision, which are not in apt for
+  Bookworm: `python3 -m venv --system-site-packages ~/solasuv-ml` then
+  `~/solasuv-ml/bin/pip install torch torchvision` (PyPI has aarch64 cp311 wheels).
+  The first run downloads the pretrained weights to `~/.cache/torch` (needs internet once).
 - deploy.sh (dev machine): bash, rsync, ssh, mDNS for `solasuv.local`
 
 ## Run commands
@@ -142,6 +147,8 @@ python3 migrate.py
 
 # train on swipe labels or outcomes (no need to stop the app)
 python3 train.py                  # or --target outcome, --no-day
+~/solasuv-ml/bin/python train_cnn.py --check   # torch install + speed
+~/solasuv-ml/bin/python train_cnn.py           # or --target outcome, --mode finetune, --force
 ```
 
 ## What breaks off the Pi
@@ -156,7 +163,7 @@ python3 train.py                  # or --target outcome, --no-day
   `/home/solasuv/solasuv-app` and `/usr/bin/python3` with the apt packages.
 - `deploy.sh` assumes SSH to `solasuv@solasuv.local` and passwordless sudo for
   `systemctl` / `journalctl`.
-- Portable: `migrate.py`, `train.py` and `focus_check.py` (they only need the
+- Portable: `migrate.py`, `train.py`, `train_cnn.py` and `focus_check.py` (they only need the
   `~/solasuv/...` folders to exist).
 - No hardcoded `/home/pi` paths anywhere; data paths use `~`.
 
