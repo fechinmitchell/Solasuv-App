@@ -19,11 +19,13 @@ experiment.
 
 | File | What it does |
 |---|---|
-| `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export. Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
+| `app.py` | The rig. Flask web app on port 8000: live MJPEG camera feed, LED toggles, egg registry, capture runs, hatch outcomes, CSV export, settings (focus, clock, backups, PIN). Drives the LEDs and stepper through gpiozero and the camera through picamera2. Creates the SQLite schema on start. |
 | `verdict.py` | Model hook. `predict(run, images, run_dir)` returns `None` until a model exists, then a dict with `status` (developing/clear/dead), `confidence`, `day_estimate`, `model`. app.py calls it per run and caches by run_id. `available()` switches the "no model yet" copy. |
 | `templates/`, `static/` | Jinja templates and plain CSS/JS for the web UI. No build step. `static/manifest.json` + `icon.svg` let phones add it to the home screen. |
 | `train.py` | Trains logistic regression and a random forest on per-run green/red image stats (centre-crop brightness, spread, dark/blown fractions, edge strength, red/green ratio, optional incubation day). `--target swipe` (default, swipe labels) or `--target outcome` (hatched vs infertile/quitter/dead-in-shell). Scores leave-one-clutch-out only (clutch = batch, else set date); refuses with fewer than 2 clutches. Saves `.pkl` models and a JSON report to `~/solasuv/models/`. Opens the DB read-only. Not wired into verdict.py yet. |
 | `train_cnn.py` | Small pretrained CNN (MobileNetV3-Small, torchvision) on the same labels. Each angle's green + red shots become one RGB picture (R=red, G=green, B=mean), centre-cropped like train.py. `--mode embed` (default: frozen network, logistic regression on the averaged embeddings + incubation day) or `--mode finetune` (retrains the last 3 blocks). Scores leave-one-clutch-out next to train.py's logreg/forest on the same runs and folds, and reports bad eggs caught at a cut-off that flags at most 2% of good eggs. Refuses below 300 labelled eggs, 3 clutches or 30 eggs per side; `--force` is a dry run that saves nothing. Report marks `deployable` only if the data gates pass, it beats the baseline and the 2% gate holds. `--check` tests the torch install and speed. Saves to `~/solasuv/models/`. Not wired into verdict.py (`predict_run()` is there for when it is). |
+| `settings.py` | Rig settings kept with the data in `~/solasuv/settings.json` (mode 600, never in git): `lens_position`, `pin_hash`, Flask `secret_key`. `load()`, `save(**changes)` (atomic; `None` removes a key), `secret_key()`. |
+| `backup.py` | Database backup with SQLite's online backup API + `PRAGMA integrity_check`, to `~/solasuv/backups/` (keeps 14). Also to any mounted drive under `/media` or `/mnt` that has a top-level `solasuv-backup` folder, plus copies images missing there (add only, never deletes). app.py runs it in a background thread when the newest backup is over 20 h old; `python3 backup.py` by hand. Standard library only. |
 | `migrate.py` | Holds `add_label_tables()` (the `swipe_labels` table; app.py calls it on start) and a one-off, re-runnable import of captures made before the database existed. Walks `~/solasuv/images/<egg_id>/<run_id>/*.jpg` and adds any missing eggs, runs and images. Filenames `aN_green.jpg` / `aN_red.jpg` are parsed; legacy `aN.jpg` is recorded with light `white`. Only creates and inserts, never updates. Needs the DB to exist (start the app once first). |
 | `focus_sweep.py` | Coarse manual focus sweep, LensPosition 0.0 to 12.0 dioptres in 0.5 steps, with the green (or red) LED on. Scores sharpness as gradient variance of the centre crop and prints the top five. Saves frames to `~/solasuv/focus/`. |
 | `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
@@ -50,13 +52,16 @@ Resolution 1536x864. All hardware use is serialised by `hw_lock`.
 
 ## Data and config paths
 
-Constants are at the top of each script; there is no config file or env vars.
+Constants are at the top of each script; no env vars. Settings changed from the
+web UI (focus, PIN) live in `~/solasuv/settings.json` via `settings.py`.
 
 | Path | Used by |
 |---|---|
 | `~/solasuv/solasuv.db` | SQLite DB (app.py, migrate.py) |
 | `~/solasuv/images/<egg_id>/<run_id>/a<angle>_<green\|red>.jpg` | Capture images. `run_id` is `YYYYMMDD_HHMMSS`. |
 | `~/solasuv/focus/`, `~/solasuv/focus_diag/`, `~/solasuv/focus_window/` | Focus tool output |
+| `~/solasuv/settings.json` | Lens position, PIN hash, session key (settings.py) |
+| `~/solasuv/backups/solasuv_<YYYYMMDD_HHMMSS>.db` | Daily DB backups (backup.py) |
 | `/home/solasuv/solasuv-app/` | Deployed code (service WorkingDirectory) |
 
 `~` is the `solasuv` user's home on the Pi (hostname `solasuv.local`).
@@ -97,8 +102,20 @@ undo; JS in `static/review.js`; loads 100 at a time) · `POST /review/label` ·
 `POST /review/undo` · `/train` label readiness, last held-out scores, Train
 buttons that run train.py in a subprocess (one at a time, output kept in
 `~/solasuv/models/last_train.txt`) ·
+`/settings` focus (autofocus on the centre third with green on, or type a
+position), Pi clock (set from the phone's time via `sudo -n date -s`), backups
+(back up now, download DB, CSV), PIN · `/login` · `POST /lock` ·
+`POST /focus` · `POST /clock` · `POST /backup` · `/backup.db` fresh checked DB copy ·
 `/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run,
 outcome and current swipe label.
+
+Rig safety in app.py: the saved `lens_position` is applied (AfMode Manual) at
+start and after every focus change. `clock_problem()` flags a clock before 2025
+or earlier than the newest runs/eggs/swipe record; capture refuses then and every
+page shows a "use this phone's time" banner. With a PIN set, every POST plus
+`/export.csv` and `/backup.db` need an unlocked session (one year, SameSite=Lax;
+changing the PIN locks other phones); JSON posts get 401. 10 wrong PINs lock
+login for 5 minutes. No PIN = open, as before.
 
 ## Dependencies
 
@@ -113,7 +130,7 @@ sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy 
 - focus_sweep.py: picamera2, libcamera, gpiozero, numpy
 - focus_diag.py, focus_window.py: picamera2, libcamera, numpy
 - focus_check.py: numpy, Pillow
-- migrate.py: standard library only
+- migrate.py, backup.py, settings.py: standard library only
 - train.py: numpy, Pillow, scikit-learn
 - train_cnn.py: train.py's packages plus torch + torchvision, which are not in apt for
   Bookworm: `python3 -m venv --system-site-packages ~/solasuv-ml` then
@@ -153,7 +170,7 @@ python3 train.py                  # or --target outcome, --no-day
 
 ## What breaks off the Pi
 
-- `app.py` will not even import: picamera2 and gpiozero are imported and the
+- `app.py` will not even import: picamera2 (and libcamera) and gpiozero are imported and the
   camera, LEDs and stepper are all opened at module load. To work on it
   elsewhere you would need to stub `picamera2` and set
   `GPIOZERO_PIN_FACTORY=mock`.
@@ -162,13 +179,17 @@ python3 train.py                  # or --target outcome, --no-day
 - `solasuv.service` assumes systemd, a `solasuv` user, code in
   `/home/solasuv/solasuv-app` and `/usr/bin/python3` with the apt packages.
 - `deploy.sh` assumes SSH to `solasuv@solasuv.local` and passwordless sudo for
-  `systemctl` / `journalctl`.
+  `systemctl` / `journalctl`. Setting the clock from the web UI needs passwordless
+  sudo for `date` (and `hwclock`, optional) for the `solasuv` user.
+- The daily backup thread only starts when app.py is run as a script (as the
+  service does).
 - Portable: `migrate.py`, `train.py`, `train_cnn.py` and `focus_check.py` (they only need the
   `~/solasuv/...` folders to exist).
 - No hardcoded `/home/pi` paths anywhere; data paths use `~`.
 
 ## Known gaps
 
-- `app.py` never sets `LensPosition`/`AfMode`, so the focus found with the
-  focus tools is not applied to real captures.
-- The web app has no auth and listens on 0.0.0.0:8000.
+- Plain HTTP on 0.0.0.0:8000: the PIN keeps people on the Wi-Fi from changing
+  things, not from watching traffic. Keep the rig on a private network.
+- Tested off the Pi with a stubbed camera only; autofocus and `date -s` need a
+  check on the real rig.
