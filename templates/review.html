@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Review · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead">
+  <div><h1>Review</h1><div class="sub">Swipe right if it's developing, left if it isn't.</div></div>
+</div>
+
+<div class="tally">
+  <span><b id="n-left">{{ cards|length }}</b> to go</span>
+  <span class="chip t-good"><b id="n-developing">{{ counts.developing }}</b>&nbsp;developing</span>
+  <span class="chip t-bad"><b id="n-not_developing">{{ counts.not_developing }}</b>&nbsp;not developing</span>
+  <span class="chip t-warn"><b id="n-unsure">{{ counts.unsure }}</b>&nbsp;can't tell</span>
+</div>
+
+<div class="deck" id="deck">
+  <div class="card empty-state" id="done" hidden><div class="egg-big"></div>
+    <h1 style="font-size:20px">All caught up</h1>
+    <p class="sub">Every candling has a label. New captures show up here.</p>
+    <a class="btn primary" href="/candle">Candle an egg</a></div>
+</div>
+
+<div class="swipebtns" id="swipebtns">
+  <button class="round no" data-label="not_developing" title="Not developing (left arrow)" aria-label="Not developing">&#x2715;</button>
+  <button class="btn sm" id="undo" disabled title="Undo (U)">Undo</button>
+  <button class="btn sm" data-label="unsure" title="Can't tell (down arrow)">Can't tell</button>
+  <button class="round yes" data-label="developing" title="Developing (right arrow)" aria-label="Developing">&#x2713;</button>
+</div>
+<p class="muted" style="text-align:center">You only see the images, so each swipe is a clean training label. Tap the pictures to turn the egg. Keys: &larr; &rarr; to swipe, &darr; can't tell, U undo.<br>
+Not developing means clear or dead. These labels sit beside your calls and the hatch outcome and never replace them.</p>
+
+<script type="application/json" id="cards">{{ cards|tojson }}</script>
+<script src="{{ url_for('static', filename='review.js') }}"></script>
+{% endblock %}

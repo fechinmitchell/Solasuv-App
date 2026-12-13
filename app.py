@@ -11,6 +11,7 @@ from picamera2.encoders import JpegEncoder
 from picamera2.outputs import FileOutput
 from gpiozero import OutputDevice, LED
 import verdict
+import migrate
 
 DATA_DIR    = os.path.expanduser("~/solasuv")
 IMG_DIR     = os.path.join(DATA_DIR, "images")
@@ -59,6 +60,7 @@ def init_db():
         for col, typ in (("exposure_us", "INTEGER"), ("analogue_gain", "REAL")):
             if col not in have:
                 con.execute(f"ALTER TABLE images ADD COLUMN {col} {typ}")
+        migrate.add_label_tables(con)
 init_db()
 
 def clean_id(s):
@@ -364,6 +366,69 @@ def outcome_save(egg_id):
              f.get("notes"), datetime.now().isoformat(timespec="seconds")))
     return redirect(url_for("egg_page", egg_id=egg_id))
 
+# ---------------------------------------------------------------- swipe review
+# One card per capture run. Right = developing, left = not developing,
+# skip = unsure. Every swipe is a new swipe_labels row; undo only stamps
+# undone_at. Nothing here touches runs.human_call or outcomes.
+
+def review_queue(con, limit=200):
+    runs = con.execute("""
+        SELECT r.run_id, r.egg_id, r.started_at, r.incubation_day FROM runs r
+        WHERE EXISTS (SELECT 1 FROM images i WHERE i.run_id = r.run_id
+                      AND i.light IN ('green','red','white'))
+          AND NOT EXISTS (SELECT 1 FROM swipe_labels s WHERE s.run_id = r.run_id
+                          AND s.undone_at IS NULL)
+        ORDER BY r.started_at DESC LIMIT ?""", (limit,)).fetchall()
+    cards = []
+    for r in runs:
+        angles = {}
+        for im in con.execute("SELECT angle, light, filename FROM images WHERE run_id=?",
+                              (r["run_id"],)):
+            angles.setdefault(im["angle"] or 0, {})[im["light"]] = \
+                f"/img/{r['egg_id']}/{r['run_id']}/{im['filename']}"
+        cards.append({"run_id": r["run_id"], "egg_id": r["egg_id"],
+                      "day": r["incubation_day"], "when": (r["started_at"] or "")[:16].replace("T", " "),
+                      "angles": [angles[a] for a in sorted(angles)]})
+    return cards
+
+def label_counts(con):
+    rows = con.execute("""SELECT label, COUNT(*) c FROM swipe_labels
+                          WHERE undone_at IS NULL GROUP BY label""").fetchall()
+    counts = {k: 0 for k in migrate.SWIPE_LABELS}
+    counts.update({r["label"]: r["c"] for r in rows})
+    return counts
+
+@app.route("/review")
+def review():
+    with db() as con:
+        cards = review_queue(con)
+        counts = label_counts(con)
+    return render_template("review.html", cards=cards, counts=counts)
+
+@app.route("/review/label", methods=["POST"])
+def review_label():
+    f = request.get_json(silent=True) or request.form
+    label, run_id = f.get("label"), f.get("run_id")
+    if label not in migrate.SWIPE_LABELS:
+        abort(400)
+    with db() as con:
+        run = con.execute("SELECT egg_id FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if not run:
+            abort(404)
+        cur = con.execute("""INSERT INTO swipe_labels (run_id, egg_id, label, created_at)
+                             VALUES (?,?,?,?)""",
+                          (run_id, run["egg_id"], label,
+                           datetime.now().isoformat(timespec="seconds")))
+        return {"id": cur.lastrowid, "counts": label_counts(con)}
+
+@app.route("/review/undo", methods=["POST"])
+def review_undo():
+    f = request.get_json(silent=True) or request.form
+    with db() as con:
+        con.execute("UPDATE swipe_labels SET undone_at=? WHERE id=? AND undone_at IS NULL",
+                    (datetime.now().isoformat(timespec="seconds"), f.get("id")))
+        return {"counts": label_counts(con)}
+
 @app.route("/img/<egg_id>/<run_id>/<fn>")
 def img(egg_id, run_id, fn):
     return send_from_directory(os.path.join(IMG_DIR, egg_id, run_id), fn)
@@ -459,14 +524,16 @@ def export_csv():
                 "run_id","captured_at","incubation_day","human_call","run_weight_g",
                 "angle","light","image_file",
                 "outcome","hatch_date","sex","breakout_confirmed",
-                "exposure_us","analogue_gain"])
+                "exposure_us","analogue_gain","swipe_label"])
     with db() as con:
         rows = con.execute("""
             SELECT e.egg_id,e.batch,e.breed,e.source,e.shell_colour,e.set_date,e.fresh_weight_g,
                    r.run_id,r.started_at,r.incubation_day,r.human_call,r.weight_g,
                    i.angle,i.light,i.filename,
                    o.outcome,o.hatch_date,o.sex,o.breakout_confirmed,
-                   i.exposure_us,i.analogue_gain
+                   i.exposure_us,i.analogue_gain,
+                   (SELECT s.label FROM swipe_labels s WHERE s.run_id = r.run_id
+                    AND s.undone_at IS NULL ORDER BY s.id DESC LIMIT 1) AS swipe_label
             FROM eggs e
             LEFT JOIN runs r     ON r.egg_id = e.egg_id
             LEFT JOIN images i   ON i.run_id = r.run_id

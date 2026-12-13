@@ -161,3 +161,31 @@ dl.kv dt{color:var(--ink3)}dl.kv dd{margin:0}
 @media (max-width:600px){dl.kv{grid-template-columns:auto 1fr}}
 .empty-state{text-align:center;padding:40px 16px}
 .empty-state .egg-big{width:56px;height:70px;margin:0 auto 14px;border-radius:50% 50% 50% 50%/58% 58% 42% 42%;background:var(--soft)}
+
+/* swipe review */
+.tally{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px;font-size:14px;color:var(--ink2)}
+.tally>span:first-child{margin-right:auto}
+.tally .chip:before{display:none}
+.deck{position:relative;max-width:720px;margin:0 auto;min-height:280px}
+.swipe{background:var(--card);border-radius:18px;box-shadow:0 2px 4px rgba(40,30,10,.08),0 12px 30px rgba(40,30,10,.10);padding:10px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab;position:relative}
+.swipe.front{z-index:2}
+.swipe.behind{position:absolute;inset:0;transform:scale(.96) translateY(10px);opacity:.6;z-index:1;pointer-events:none}
+.swipe:active{cursor:grabbing}
+.swipe .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.swipe .pair.single{grid-template-columns:1fr}
+.swipe .shot img{aspect-ratio:4/3;pointer-events:none}
+.swipe .shot.missing{aspect-ratio:4/3;background:#000;border-radius:10px}
+.swmeta{display:flex;justify-content:space-between;align-items:center;padding:10px 4px 2px;font-size:14px}
+.angles{display:flex;gap:5px}
+.angles i{width:7px;height:7px;border-radius:50%;background:var(--line)}
+.angles i.on{background:var(--amber)}
+.stamp{position:absolute;top:22px;z-index:3;padding:6px 14px;border:3px solid;border-radius:10px;font-weight:800;font-size:20px;text-transform:uppercase;letter-spacing:.04em;background:rgba(255,255,255,.9);opacity:0;pointer-events:none}
+.stamp.yes{left:22px;color:var(--good);transform:rotate(-10deg)}
+.stamp.no{right:22px;color:var(--bad);transform:rotate(10deg)}
+.swipebtns{display:flex;justify-content:center;align-items:center;gap:14px;margin:20px 0 10px}
+.swipebtns.off{visibility:hidden}
+.round{width:68px;height:68px;border-radius:50%;border:0;font-size:28px;font-weight:800;cursor:pointer;background:#fff;box-shadow:var(--shadow);font-family:inherit}
+.round.yes{color:var(--good);border:3px solid var(--good-soft)}
+.round.no{color:var(--bad);border:3px solid var(--bad-soft)}
+.round:active{transform:scale(.94)}
+@media (max-width:600px){.swipe{padding:8px}.swipe .pair{gap:6px}.swipe .shot img,.swipe .shot.missing{aspect-ratio:3/4}.stamp{font-size:15px;top:16px}.stamp.yes{left:14px}.stamp.no{right:14px}.tally{font-size:13px;gap:6px}.round{width:60px;height:60px}.swipebtns{gap:10px;margin-top:16px}}
