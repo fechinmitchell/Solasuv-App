@@ -3,6 +3,7 @@
 {% block body %}
 <div class="pagehead"><div><h1>Candle</h1><div class="sub">Put the egg on the rollers, pick it, press the button.</div></div></div>
 {% if msg == 'clock' %}<div class="note">Not captured: the Pi's clock looks wrong, so the day and run ID would be wrong too. Fix it with the button above, then capture again.</div>{% endif %}
+{% if msg == 'lab_busy' or lab_running %}<div class="note">A light test is running, so capture is paused. <a href="/lab">See its progress</a>.</div>{% endif %}
 {% if msg == 'focus_saved' %}<div class="note">Focus saved at {{ lens }} dioptres. Every capture uses it from now on.</div>{% endif %}
 {% if msg == 'af_failed' %}<div class="note">Autofocus couldn't lock on. Check an egg is on the rollers and try again, or set the number in <a href="/settings">Settings</a>.</div>{% endif %}
 <div class="candle">
@@ -16,7 +17,7 @@
         <form method="post" action="/led/red"><input type="hidden" name="egg" value="{{ chosen }}">
           <button class="btn block {{ 'on-red' if red_on }}">Red {{ 'on' if red_on else 'off' }}</button></form>
       </div>
-      <div class="muted">Lights here are for framing only. Capture drives them itself.</div>
+      <div class="muted">Lights here are for framing only. Capture drives them itself. To dim and blend them, or test which blend shows the most, use the <a href="/lab?egg={{ chosen }}">Light lab</a>.</div>
       <div class="btns" style="margin-top:10px">
         <form method="post" action="/spin" data-busy="1"><button class="btn sm">Spin one turn</button></form>
         <form method="post" action="/selftest" data-busy="1"><button class="btn sm">Test lights + motor</button></form>
@@ -41,7 +42,7 @@
       {% else %}New ID: it will be added without a set date. <a href="/egg/new?id={{ chosen }}">Add it properly</a> to track the day.{% endif %}
     </div>
 
-    <div class="shoot"><button>Capture<small>green · red · mixed</small></button></div>
+    <div class="shoot"><button>Capture<small>green · red · mixed{% if blend %} · blend{% endif %}</small></button></div>
 
     <details class="tools">
       <summary>Options</summary>
@@ -53,7 +54,7 @@
       <label>Your call before looking (optional)</label>
       <select name="human_call">{% for c in calls %}<option value="{{ c }}">{{ c or 'Decide after the images' }}</option>{% endfor %}</select>
     </details>
-    <p class="muted">Green, red, then both lights together at every angle. The egg turns between angles and goes back to the start.</p>
+    <p class="muted">Green, red, then both lights together at every angle{% if blend %}, then your saved blend ({{ describe(blend) }}, <a href="/lab">change</a>){% endif %}. The egg turns between angles and goes back to the start.</p>
   </form>
 </div>
 {% endblock %}

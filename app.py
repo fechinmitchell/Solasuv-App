@@ -11,11 +11,13 @@ from picamera2 import Picamera2
 from picamera2.encoders import JpegEncoder
 from picamera2.outputs import FileOutput
 from libcamera import controls
-from gpiozero import OutputDevice, LED
+from gpiozero import OutputDevice
 import verdict
 import migrate
 import settings
 import backup
+import lights as lightdefs
+import blendlab
 
 DATA_DIR    = os.path.expanduser("~/solasuv")
 IMG_DIR     = os.path.join(DATA_DIR, "images")
@@ -64,7 +66,10 @@ def init_db():
         for col, typ in (("exposure_us", "INTEGER"), ("analogue_gain", "REAL")):
             if col not in have:
                 con.execute(f"ALTER TABLE images ADD COLUMN {col} {typ}")
+        if "levels" not in have:      # light levels (JSON) of a 'blend' shot
+            con.execute("ALTER TABLE images ADD COLUMN levels TEXT")
         migrate.add_label_tables(con)
+        blendlab.add_lab_tables(con)
 init_db()
 
 def clean_id(s):
@@ -89,9 +94,12 @@ def incubation_day(set_date):
     except ValueError:
         return None
 
-red   = LED(RED_PIN)
-green = LED(GREEN_PIN)
-red.off(); green.off()
+# Light banks, dimmable 0-100 % (lights.py; add new lights there).
+# red / green keep the on()/off()/value of the gpiozero LEDs they replace.
+bank  = lightdefs.Lights()
+red   = bank["red"]
+green = bank["green"]
+assert (red.spec["pin"], green.spec["pin"]) == (RED_PIN, GREEN_PIN)
 
 # Lighting modes captured at every angle. Order is fixed so runs stay comparable.
 # Filenames are a<angle>_<mode>.jpg and the mode is stored in images.light.
@@ -126,6 +134,10 @@ class StreamingOutput(io.BufferedIOBase):
 stream_out = StreamingOutput()
 picam2.start_recording(JpegEncoder(), FileOutput(stream_out))
 hw_lock = threading.Lock()
+
+# Light lab: blend sweeps scored by visibility.py (see blendlab.py).
+lab = blendlab.Lab(picam2, bank, hw_lock, db, DATA_DIR, rotate, STEPS_PER_REV,
+                   led_settle=LED_SETTLE)
 
 # ---------------------------------------------------------------- focus
 # The lens position is saved in ~/solasuv/settings.json (set from /settings or
@@ -214,7 +226,7 @@ def unlocked():
 INCUBATION_DAYS = 21           # chicken; per-breed lengths can come later
 CANDLE_DAYS     = (7, 14, 18)  # usual checks; leave closed after lockdown (18)
 REMOVE_CALLS    = ("clear", "dead")
-LIGHT_ORDER     = {"green": 0, "red": 1, "mixed": 2, "white": 3}
+LIGHT_ORDER     = {"green": 0, "red": 1, "mixed": 2, "blend": 3, "white": 4}
 
 # status key -> (label, tone). Tone picks the colour in app.css.
 STATUS = {
@@ -230,6 +242,7 @@ STATUS = {
 
 app = Flask(__name__)
 app.secret_key = settings.secret_key()
+lab.log = app.logger
 app.config.update(SESSION_COOKIE_SAMESITE="Lax", PERMANENT_SESSION_LIFETIME=timedelta(days=365))
 _verdicts = {}
 
@@ -382,7 +395,8 @@ def candle():
     chosen = request.args.get("egg") or (active[0]["egg_id"] if active else next_egg_id())
     return render_template("candle.html", eggs=active, chosen=chosen, calls=CALLS,
                            red_on=red.value > 0, green_on=green.value > 0,
-                           has_af=HAS_AF, lens=settings.load().get("lens_position"),
+                           blend=capture_blend(), describe=lightdefs.describe,
+                           lab_running=lab.state.get("running"), has_af=HAS_AF, lens=settings.load().get("lens_position"),
                            now=datetime.now(), msg=request.args.get("msg"))
 
 @app.route("/egg/new", methods=["GET", "POST"])
@@ -650,6 +664,8 @@ def capture():
     f = request.form
     if clock_problem():
         return redirect(url_for("candle", egg=f.get("egg_id") or None, msg="clock"))
+    if lab.state.get("running"):
+        return redirect(url_for("candle", egg=f.get("egg_id") or None, msg="lab_busy"))
     egg_id = clean_id(f.get("egg_id"))
     angles = int(f.get("angles") or 4)
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -671,8 +687,10 @@ def capture():
              incubation_day(set_date), f.get("human_call") or None,
              f.get("weight_g") or None))
 
+    blend = capture_blend()
     with hw_lock:
-        red.off(); green.off()
+        bank.off()
+        lab.camera_auto()          # undo anything the light lab left set
         gap = STEPS_PER_REV // angles
         try:
             for a in range(angles):
@@ -696,12 +714,28 @@ def capture():
                             (run_id, egg_id, a, mode, fname,
                              datetime.now().isoformat(timespec="seconds"),
                              meta.get("ExposureTime"), meta.get("AnalogueGain")))
+                if blend:
+                    # The saved blend from the light lab, after the three
+                    # standard shots so those stay comparable with old runs.
+                    fname = f"a{a}_blend.jpg"
+                    info = lab.shoot(blend, os.path.join(run_dir, fname))
+                    bank.off()
+                    lab.camera_auto()
+                    with db() as con:
+                        con.execute("""INSERT INTO images
+                            (run_id,egg_id,angle,light,filename,captured_at,
+                             exposure_us,analogue_gain,levels)
+                            VALUES (?,?,?,?,?,?,?,?,?)""",
+                            (run_id, egg_id, a, "blend", fname,
+                             datetime.now().isoformat(timespec="seconds"),
+                             info["exposure_us"], info["analogue_gain"], json.dumps(blend)))
                 if a < angles - 1:
                     rotate(gap, 1)
             if angles > 1:
                 rotate(gap * (angles - 1), -1)
         finally:
-            red.off(); green.off()
+            bank.off()
+            lab.camera_auto()
     return redirect(url_for("egg_page", egg_id=egg_id))
 
 @app.route("/selftest", methods=["POST"])
@@ -732,7 +766,7 @@ def export_csv():
                 "run_id","captured_at","incubation_day","human_call","run_weight_g",
                 "angle","light","image_file",
                 "outcome","hatch_date","sex","breakout_confirmed",
-                "exposure_us","analogue_gain","swipe_label"])
+                "exposure_us","analogue_gain","swipe_label","light_levels"])
     with db() as con:
         rows = con.execute("""
             SELECT e.egg_id,e.batch,e.breed,e.source,e.shell_colour,e.set_date,e.fresh_weight_g,
@@ -741,7 +775,8 @@ def export_csv():
                    o.outcome,o.hatch_date,o.sex,o.breakout_confirmed,
                    i.exposure_us,i.analogue_gain,
                    (SELECT s.label FROM swipe_labels s WHERE s.run_id = r.run_id
-                    AND s.undone_at IS NULL ORDER BY s.id DESC LIMIT 1) AS swipe_label
+                    AND s.undone_at IS NULL ORDER BY s.id DESC LIMIT 1) AS swipe_label,
+                   i.levels
             FROM eggs e
             LEFT JOIN runs r     ON r.egg_id = e.egg_id
             LEFT JOIN images i   ON i.run_id = r.run_id
@@ -757,6 +792,113 @@ def export_csv():
     resp.headers["Content-Disposition"] = \
         f'attachment; filename=solasuv_{date.today().isoformat()}.csv'
     return resp
+
+# ---------------------------------------------------------------- light lab
+# Dim each light 0-100 %, try blends live, and run sweeps that capture every
+# blend and score how much of the egg each one shows (blendlab.py,
+# visibility.py). Results are kept apart from the egg labels.
+LAB_DIR = os.path.join(DATA_DIR, "blends")
+
+def capture_blend():
+    """The blend saved from the light lab for captures, or None."""
+    b = settings.load().get("capture_blend")
+    if not b:
+        return None
+    b = lightdefs.clean_levels(b)
+    return b if any(b.values()) else None
+
+@app.route("/lab")
+def lab_page():
+    with db() as con:
+        tests = [dict(t) for t in con.execute("""
+            SELECT t.*, (SELECT COUNT(*) FROM blend_shots s WHERE s.test_id=t.id) shots
+            FROM blend_tests t ORDER BY t.id DESC LIMIT 30""")]
+        for t in tests:
+            best = blendlab.summarise(con.execute(
+                "SELECT * FROM blend_shots WHERE test_id=?", (t["id"],)).fetchall())["blends"]
+            t["best"] = best[0] if best else None
+        eggs = [egg_summary(con, e) for e in con.execute("SELECT * FROM eggs ORDER BY egg_id")]
+    return render_template("lab.html", lights=lightdefs.LIGHTS, levels=bank.levels(),
+                           tests=tests, eggs=[e for e in eggs if e["active"]],
+                           egg=request.args.get("egg"), blend=capture_blend(),
+                           describe=lightdefs.describe, status=lab.status(),
+                           pwm_hz=lightdefs.PWM_HZ, msg=request.args.get("msg"))
+
+@app.route("/lab/lights", methods=["POST"])
+def lab_lights():
+    """Set light levels for the live view. JSON {levels: {green: 0-100, ...}}."""
+    f = request.get_json(silent=True) or {}
+    if not hw_lock.acquire(blocking=False):
+        return {"error": "busy", "levels": bank.levels()}, 409
+    try:
+        levels = bank.set(f.get("levels"))
+        lab.camera_fixed_colour() if any(levels.values()) else lab.camera_auto()
+    finally:
+        hw_lock.release()
+    return {"levels": levels, "label": lightdefs.describe(levels)}
+
+@app.route("/lab/start", methods=["POST"])
+def lab_start():
+    f = request.form
+    try:
+        test_id, err = lab.start(mode=f.get("mode", "mix"), step=int(f.get("step") or 10),
+                                 angles=int(f.get("angles") or 1),
+                                 repeats=int(f.get("repeats") or 1),
+                                 egg_id=clean_id(f["egg_id"]) if f.get("egg_id") else None,
+                                 note=(f.get("note") or "").strip() or None,
+                                 levels=f.get("levels"))
+    except ValueError:
+        test_id, err = None, "Those settings don't make sense."
+    if err:
+        return redirect(url_for("lab_page", msg=err))
+    return redirect(url_for("lab_test", test_id=test_id))
+
+@app.route("/lab/status")
+def lab_status():
+    return lab.status()
+
+@app.route("/lab/cancel", methods=["POST"])
+def lab_cancel():
+    lab.cancel()
+    return redirect(request.referrer or url_for("lab_page"))
+
+@app.route("/lab/test/<int:test_id>")
+def lab_test(test_id):
+    with db() as con:
+        test = con.execute("SELECT * FROM blend_tests WHERE id=?", (test_id,)).fetchone()
+        if not test:
+            abort(404)
+        shots = con.execute("SELECT * FROM blend_shots WHERE test_id=? ORDER BY seq",
+                            (test_id,)).fetchall()
+        summary = blendlab.summarise(shots)
+    keys = lightdefs.KEYS
+    grid = None
+    if test["mode"] == "grid" and len(keys) == 2:
+        vals = sorted({b["levels"][keys[0]] for b in summary["blends"]}
+                      | {b["levels"][keys[1]] for b in summary["blends"]})
+        cell = {(b["levels"][keys[0]], b["levels"][keys[1]]): b for b in summary["blends"]}
+        grid = {"rows": keys[0], "cols": keys[1], "vals": vals, "cell": cell}
+    return render_template("lab_test.html", test=dict(test), s=summary, grid=grid,
+                           lights=lightdefs.LIGHTS, keys=keys, blend=capture_blend(),
+                           status=lab.status(), describe=lightdefs.describe,
+                           pwm_hz=lightdefs.PWM_HZ, msg=request.args.get("msg"))
+
+@app.route("/lab/img/<int:test_id>/<fn>")
+def lab_img(test_id, fn):
+    return send_from_directory(os.path.join(LAB_DIR, str(test_id)), fn)
+
+@app.route("/lab/use", methods=["POST"])
+def lab_use():
+    """Save a blend as the extra 'blend' shot in every capture (or clear it)."""
+    levels = lightdefs.clean_levels(request.form.get("levels"))
+    if request.form.get("clear") or not any(levels.values()):
+        settings.save(capture_blend=None)
+        msg = "blend_cleared"
+    else:
+        settings.save(capture_blend=levels)
+        msg = "blend_saved"
+    back = request.form.get("back") or url_for("lab_page")
+    return redirect(safe_next(back) + ("&" if "?" in back else "?") + "msg=" + msg)
 
 # ---------------------------------------------------------------- settings
 def safe_next(url):

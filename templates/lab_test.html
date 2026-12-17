@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Light test #{{ test.id }} · Solasuv{% endblock %}
+{% block body %}
+{% set running = status.running and status.test_id == test.id %}
+{% if running %}<meta http-equiv="refresh" content="5">{% endif %}
+<div class="pagehead"><div><h1>Light test #{{ test.id }}</h1>
+  <div class="sub">{{ test.started_at[:16]|replace('T', ' ') }} ·
+    {{ {'mix': 'mixes adding up to 100 %', 'grid': 'every combination', 'solo': 'each light alone', 'single': 'one blend'}[test.mode] }}{% if test.mode != 'single' %} in {{ test.step }} % steps{% endif %}
+    · {{ test.angles }} angle{{ 's' if test.angles > 1 }} · {{ test.repeats }} shot{{ 's' if test.repeats > 1 }} per blend
+    {% if test.egg_id %}· egg <a href="/egg/{{ test.egg_id }}">{{ test.egg_id }}</a>{% endif %}{% if test.note %} · {{ test.note }}{% endif %}</div></div>
+  <a class="btn sm" href="/lab">Light lab</a></div>
+
+{% if msg == 'blend_saved' %}<div class="note">Saved. Every capture now adds a blend shot ({{ describe(blend) }}) after green, red and mixed.</div>{% endif %}
+{% if running %}
+<div class="card flat"><h2>Running</h2>
+  <div class="meter"><div style="width:{{ (100 * status.done / status.total)|round }}%"></div></div>
+  <div class="muted">{{ status.done }} of {{ status.total }} pictures{% if status.current %} · now: {{ status.current }}{% endif %}{% if status.eta_s %} · about {{ [1, (status.eta_s / 60)|round|int]|max }} min left{% endif %}. This page refreshes itself.</div>
+  <form method="post" action="/lab/cancel" style="margin-top:10px"><button class="btn sm bad">Stop</button></form></div>
+{% elif test.status == 'failed' %}<div class="note">This test stopped with an error: {{ test.error }}</div>
+{% elif test.status == 'cancelled' %}<div class="note">Stopped early. The scores below are for the pictures taken before that.</div>
+{% elif test.status == 'running' %}<div class="note">This test never finished (the app restarted during it).</div>{% endif %}
+
+{% for w in s.warnings %}<div class="note">{{ w }}</div>{% endfor %}
+
+{% if s.blends %}
+{% set best = s.blends[0] %}
+{% set bshot = best.shots[0] %}
+<div class="card">
+  <h2>{{ 'Best blend' if s.blends|length > 1 else 'Result' }}</h2>
+  <div class="bestblend">
+    <a href="/lab/img/{{ test.id }}/{{ bshot.map_filename }}"><img src="/lab/img/{{ test.id }}/{{ bshot.map_filename }}" alt="Where the inside of the egg can be seen"></a>
+    <div>
+      <div class="bigscore">{{ best.visible_pct }}<small>%</small></div>
+      <div class="sub">of the egg's inside is visible under <b>{{ best.label }}</b></div>
+      <div class="kv">
+        <span>Clarity <b>{{ best.clarity }}</b></span>
+        <span>Light gets through <b>{{ best.exposed_pct }}%</b></span>
+        <span>Blown out <b>{{ best.clipped_pct }}%</b></span>
+        <span>Black <b>{{ best.dark_pct }}%</b></span>
+      </div>
+      <p class="muted">Green squares: structure shows clearly above the camera noise. Red: too dark, blown out or nothing visible. <a href="/lab/img/{{ test.id }}/{{ bshot.filename }}">Plain picture</a></p>
+      <form method="post" action="/lab/use"><input type="hidden" name="levels" value='{{ best.levels|tojson }}'>
+        <input type="hidden" name="back" value="/lab/test/{{ test.id }}">
+        <button class="btn primary sm">{{ 'In use for captures' if blend == best.levels else 'Use this blend in captures' }}</button></form>
+    </div>
+  </div>
+</div>
+
+{% if grid %}
+<div class="card">
+  <h2>Visible % by blend</h2>
+  <div class="heatwrap"><table class="heat">
+    <tr><th>{{ grid.rows }} ↓ / {{ grid.cols }} →</th>{% for c in grid.vals %}<th>{{ c }}%</th>{% endfor %}</tr>
+    {% for r in grid.vals|reverse %}<tr><th>{{ r }}%</th>
+      {% for c in grid.vals %}{% set b = grid.cell.get((r, c)) %}
+        {% if b %}<td style="background:rgba(227,155,28,{{ (b.visible_pct / 100)|round(2) }})" class="{{ 'best' if b.rank == 1 }}" title="{{ b.label }}: {{ b.visible_pct }}% visible, clarity {{ b.clarity }}">{{ b.visible_pct|round|int }}</td>
+        {% else %}<td class="none">·</td>{% endif %}
+      {% endfor %}</tr>{% endfor %}
+  </table></div>
+  <p class="muted">Darker = more of the egg visible. Outlined: the best blend. Hover a square for details.</p>
+</div>
+{% elif s.blends|length > 1 %}
+<div class="card">
+  <h2>Visible % by blend</h2>
+  <div class="bars">
+  {% for b in s.blends|sort(attribute='order', reverse=true) %}
+    <div class="barrow {{ 'best' if b.rank == 1 }}" title="{{ b.label }}: {{ b.visible_pct }}% visible, clarity {{ b.clarity }}, light gets through {{ b.exposed_pct }}%">
+      <span class="bl">{{ b.label }}</span>
+      <span class="track"><span class="fill" style="width:{{ b.visible_pct }}%"></span></span>
+      <span class="bv">{{ b.visible_pct }}%</span>
+    </div>
+  {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>All blends, best first</h2>
+  <div class="tablewrap"><table class="results">
+    <tr><th>#</th><th>Blend</th><th title="Share of the egg's inside where structure shows clearly">Visible</th>
+      <th title="Median detail-to-noise of the visible squares">Clarity</th>
+      <th title="Share of the egg neither black nor blown out">Light gets through</th>
+      <th>Blown out</th><th>Black</th><th title="Stripes from LED flicker; 1.5+ is visible">Stripes</th>
+      <th>Exposure</th><th>Gain</th><th title="Largest gap between repeat shots of this blend">Repeat gap</th><th>Pictures</th></tr>
+    {% for b in s.blends %}
+    <tr class="{{ 'best' if b.rank == 1 }}">
+      <td>{{ b.rank }}</td><td>{{ b.label }}</td><td><b>{{ b.visible_pct }}%</b></td><td>{{ b.clarity }}</td>
+      <td>{{ b.exposed_pct }}%</td><td>{{ b.clipped_pct }}%</td><td>{{ b.dark_pct }}%</td>
+      <td class="{{ 'warn' if b.banding_pct >= 1.5 }}">{{ '%.1f'|format(b.banding_pct) }}</td>
+      <td>{{ b.exposure_ms }} ms</td><td>{{ b.gain }}×</td><td>{{ b.spread if b.spread is not none else '–' }}</td>
+      <td class="thumbs">{% for x in b.shots %}<span class="pic"><a href="/lab/img/{{ test.id }}/{{ x.filename }}" title="angle {{ x.angle }}, shot {{ x.rep + 1 }}: {{ x.visible_pct }}%"><img loading="lazy" src="/lab/img/{{ test.id }}/{{ x.filename }}" alt=""></a><a href="/lab/img/{{ test.id }}/{{ x.map_filename }}" class="maplink">map</a></span>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+  </table></div>
+  {% if s.drift %}<p class="muted">Drift check (first blend shot again at the end):
+    {% for d in s.drift %}angle {{ d.angle }}: {{ d.first }}% → {{ d.last }}% ({{ '%+.1f'|format(d.change) }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
+</div>
+{% elif not running %}
+<div class="card"><p class="muted">No pictures in this test.</p></div>
+{% endif %}
+
+<details class="card flat tools">
+  <summary>How the score works</summary>
+  <p class="sub">Each picture is scored on its own. The egg is found as the lit shape against the dark hood, and its inside (not the glowing rim) is cut into small squares. A square counts as <b>visible</b> when, in at least one colour channel, it is neither black nor blown out and shows structure (veins, embryo edges, the air cell line) at least 3× stronger than the camera's own noise and at least 1 % of the local brightness.</p>
+  <p class="sub"><b>Visible</b> is the share of squares that pass. <b>Clarity</b> is how far above the noise the detail is in those squares. <b>Light gets through</b> ignores detail and only asks whether the egg is neither black nor blown out, so it still compares lights on a clear egg.</p>
+  <p class="sub">Every shot locks white balance (raw sensor colour) and lets auto exposure settle on that blend, so dim and bright blends are compared at their best exposure. Dimmed lights pulse {{ pwm_hz }} times a second; the exposure is then rounded to whole pulses so they don't make stripes. Blends are ranked by visible %, and within 2 points by clarity. Gaps smaller than the repeat gap are a tie.</p>
+</details>
+{% endblock %}

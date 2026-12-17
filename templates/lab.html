@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}Light lab · Solasuv{% endblock %}
+{% block body %}
+<div class="pagehead"><div><h1>Light lab</h1>
+  <div class="sub">Blend the lights, see it live, and let the rig test every blend and score how much of the egg each one shows.</div></div>
+  <a class="btn sm" href="/candle">Back to candling</a></div>
+{% if msg == 'blend_saved' %}<div class="note">Saved. Every capture now adds a blend shot ({{ describe(blend) }}) after green, red and mixed.</div>
+{% elif msg == 'blend_cleared' %}<div class="note">Captures are back to green, red and mixed only.</div>
+{% elif msg %}<div class="note">{{ msg }}</div>{% endif %}
+
+<div id="lab-running" class="card flat" {% if not status.running %}hidden{% endif %} data-test="{{ status.test_id or '' }}">
+  <h2>Light test running</h2>
+  <div class="meter"><div id="lab-bar" style="width:{{ (100 * status.done / status.total)|round if status.total else 0 }}%"></div></div>
+  <div class="muted" id="lab-progress">Starting…</div>
+  <div class="btns" style="margin-top:10px">
+    <a class="btn sm" id="lab-open" href="/lab/test/{{ status.test_id or '' }}">Watch results</a>
+    <form method="post" action="/lab/cancel"><button class="btn sm bad">Stop</button></form></div>
+</div>
+
+<div class="candle">
+  <div>
+    <div class="feed"><span class="live">LIVE</span><img src="/stream" alt="Live camera"></div>
+    <p class="muted">While a light is on here, white balance is held fixed so the picture shows the blend's real colour. Turning every light off puts the camera back to normal.</p>
+  </div>
+
+  <div class="card">
+    <h2>Mix the lights</h2>
+    <div id="sliders">
+    {% for l in lights %}
+      <div class="slider">
+        <div class="slabel"><span class="dot" style="background:{{ l.colour }}"></span>{{ l.label }} <span class="muted">{{ l.nm }} nm</span>
+          <b><output id="out-{{ l.key }}">{{ levels[l.key] }}</output>%</b></div>
+        <input type="range" min="0" max="100" step="1" value="{{ levels[l.key] }}" data-light="{{ l.key }}" style="accent-color:{{ l.colour }}">
+      </div>
+    {% endfor %}
+    </div>
+    <label class="check"><input type="checkbox" id="keep-total"> Keep the total at 100 % (moving one slider moves the others)</label>
+    <div class="btns" style="margin-top:10px">
+      {% if lights|length == 2 %}
+      {% for a, b in [(100, 0), (90, 10), (70, 30), (50, 50), (30, 70), (0, 100)] %}
+        <button type="button" class="btn sm" data-preset='{"{{ lights[0].key }}": {{ a }}, "{{ lights[1].key }}": {{ b }}}'>{{ a }}/{{ b }}</button>
+      {% endfor %}
+      {% endif %}
+      <button type="button" class="btn sm" data-preset='{}'>All off</button>
+    </div>
+    <div class="muted" id="lab-msg" style="margin-top:8px">{{ describe(levels) }}</div>
+
+    <div class="btns" style="margin-top:14px">
+      <form method="post" action="/lab/start" data-busy="1" data-busy-title="Scoring…" data-busy-text="Settling the exposure and scoring this blend." id="score-now">
+        <input type="hidden" name="mode" value="single"><input type="hidden" name="levels" value="">
+        <input type="hidden" name="egg_id" value="{{ egg or '' }}">
+        <button class="btn sm primary">Score this blend now</button></form>
+      <form method="post" action="/lab/use" id="use-now">
+        <input type="hidden" name="levels" value="">
+        <button class="btn sm">Use this blend in captures</button></form>
+    </div>
+    {% if blend %}<p class="muted">Captures add a blend shot: <b>{{ describe(blend) }}</b>.
+      <form method="post" action="/lab/use" style="display:inline"><input type="hidden" name="clear" value="1"><button class="linkbtn">Stop adding it</button></form></p>{% endif %}
+  </div>
+</div>
+
+<form class="card" method="post" action="/lab/start">
+  <h2>Automatic light test</h2>
+  <p class="sub" style="margin-top:0">Put a developing egg (about day 5 to 12) on the rollers and close the hat. The rig shoots every blend, scores each picture and ranks them. It repeats the first blend at the end of each angle to check nothing moved.</p>
+  <div class="row">
+    <div><label>What to test</label>
+      <select name="mode" id="sweep-mode">
+        <option value="mix" selected>Mixes that add up to 100 % (100/0, 90/10 … 0/100)</option>
+        <option value="grid">Every combination (each light 0-100 % on its own)</option>
+        <option value="solo">Each light alone, dim to bright</option>
+      </select></div>
+    <div><label>Step</label>
+      <select name="step" id="sweep-step">
+        <option value="5">5 %</option><option value="10" selected>10 %</option>
+        <option value="20">20 %</option><option value="25">25 %</option><option value="50">50 %</option>
+      </select></div>
+  </div>
+  <div class="row">
+    <div><label>Angles (egg turns between them)</label>
+      <select name="angles"><option selected>1</option><option>2</option><option>4</option></select></div>
+    <div><label>Shots per blend (repeats show how steady the score is)</label>
+      <select name="repeats"><option>1</option><option selected>2</option><option>3</option></select></div>
+  </div>
+  <div class="row">
+    <div><label>Egg (optional)</label>
+      <input name="egg_id" list="eggids" value="{{ egg or '' }}" autocomplete="off" placeholder="e.g. B1-004">
+      <datalist id="eggids">{% for e in eggs %}<option value="{{ e.egg_id }}">day {{ e.day if e.day is not none else '?' }}</option>{% endfor %}</datalist></div>
+    <div><label>Note (optional)</label><input name="note" placeholder="e.g. new diffuser, hat on"></div>
+  </div>
+  <p class="muted" id="sweep-count"></p>
+  <button class="btn primary block" {% if status.running %}disabled{% endif %}>Start light test</button>
+</form>
+
+<div class="card">
+  <h2>Past light tests</h2>
+  {% if not tests %}<p class="muted">None yet.</p>{% endif %}
+  <div class="tests">
+  {% for t in tests %}
+    <a class="testrow" href="/lab/test/{{ t.id }}">
+      <div><b>#{{ t.id }}</b> {{ t.started_at[:16]|replace('T', ' ') }} · {{ {'mix': 'mixes', 'grid': 'every combination', 'solo': 'each light alone', 'single': 'one blend'}[t.mode] }}{% if t.egg_id %} · {{ t.egg_id }}{% endif %}
+        <div class="muted">{{ t.shots }} of {{ t.planned }} pictures · {{ t.status }}{% if t.note %} · {{ t.note }}{% endif %}</div></div>
+      <div class="right">{% if t.best %}<b>{{ t.best.visible_pct }}%</b><div class="muted">{{ t.best.label }}</div>{% endif %}</div>
+    </a>
+  {% endfor %}
+  </div>
+</div>
+<script>window.LAB = {keys: {{ lights|map(attribute='key')|list|tojson }}, pwmHz: {{ pwm_hz }}};</script>
+<script src="{{ url_for('static', filename='lab.js') }}"></script>
+{% endblock %}
