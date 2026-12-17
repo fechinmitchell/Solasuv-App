@@ -31,6 +31,10 @@ experiment.
 | `focus_check.py` | Reads the `~/solasuv/focus/` frames and prints brightness stats (mean, min, max, % blown >250, % dark <5) for the centre crop, to tell under- from over-exposure. No camera needed. |
 | `focus_diag.py` | Checks whether the lens actually moves. Lists the camera's Af/Lens controls, sets several manual positions and prints asked vs reported LensPosition and sharpness, then runs one autofocus cycle. Saves to `~/solasuv/focus_diag/`. Room light, no LEDs. |
 | `focus_window.py` | Autofocus restricted to the centre third of the sensor (AfMetering Windows, AfRange Macro), then a fine manual sweep from 4.0 to 16.0 dioptres. Prints the peak. Saves to `~/solasuv/focus_window/`. Room light, no LEDs. |
+| `lights.py` | The light banks. `LIGHTS` lists each one (key, BCM pin, label, nm, UI colour); add a row to add a light and the sliders, sweeps and capture blend pick it up. `Lights`/`Light` dim 0-100 % (whole percent): 0 and 100 are plain off/on with no PWM, anything between is PWM at `PWM_HZ` (1000) on the driver's enable pin. `sweep_plan(mode, step)` (mix = levels adding to 100, grid = every combination, solo = each light alone), `pwm_safe_exposure()` rounds an exposure to whole PWM pulses (else rolling-shutter stripes). |
+| `visibility.py` | "How much of the inside of the egg can you see". Finds the lit egg, takes its inside (85 % of the fitted ellipse), cuts it into 24 px squares at 768 px width; a square is visible when one colour channel is neither too dark (<16) nor blown (>=250, or >20 % blown in the square) and shows band-pass structure >= 3x the camera noise and >= 1 % of local brightness. Noise comes from the difference of two back-to-back frames (`noise_frame=`); a single JPEG underrates noise, so single-frame clarity reads high. Returns `visible_pct` (headline), `exposed_pct` ("light gets through"), `clipped_pct`, `dark_pct`, `clarity` (median detail/noise), `banding_pct` (PWM stripes, warn >= 1.5), egg position, warnings. `visibility_map()` tints squares green/red. CLI: `python3 visibility.py <files or folders> [--map DIR]` averages per light. numpy + Pillow (scipy optional). Thresholds were tuned on synthetic eggs; check against real captures. |
+| `blendlab.py` | Light lab. `Lab.shoot(levels, path, noise_path)`: set levels, fix white balance (ColourGains 1.0/1.0), let AE settle, lock exposure (rounded to whole PWM pulses when dimmed), capture (+ a second frame for noise). Handles both libcamera exposure APIs (`ExposureTimeMode` on 0.5+, else `AeEnable` + `ExposureTime=0` to go back to auto). `Lab.start()` runs a sweep in a background thread holding `hw_lock`: per angle every blend x repeats, then the first blend again as a drift check, then turns the egg (back to start at the end). Scores each shot, saves picture + map, deletes the noise frame. Max 400 pictures. `summarise()` ranks blends (visible %, ties within 2 points by clarity) and warns on drift > 5, repeat gap > 5, stripes, no egg, nothing visible (clear egg). |
+| `tests/` | `python3 -m unittest discover -s tests` (about a minute; needs flask, gpiozero, numpy, Pillow; runs on the Pi too). `test_visibility.py` scores synthetic eggs (`synth_egg.py`: red passes the egg, green shows veins), `test_lights.py` checks PWM on gpiozero mock pins, `test_lab_app.py` runs `lab_flow.py` (the whole light lab and capture through Flask) against fake `picamera2`/`libcamera` in `tests/stubs/` for both libcamera APIs. |
 | `deploy.sh` | Run on the dev machine. rsyncs the repo (minus `.git` and `deploy.sh`) to `solasuv@solasuv.local:~/solasuv-app/`, restarts the `solasuv` service, then checks port 8000 and prints the last 30 journal lines on failure. |
 | `solasuv.service` | systemd unit. Runs `/usr/bin/python3 /home/solasuv/solasuv-app/app.py` as user `solasuv`, restart on failure after 5 s. |
 
@@ -40,14 +44,17 @@ All pin numbers are BCM (gpiozero default).
 
 | Part | GPIO | Notes |
 |---|---|---|
-| Red LED bank (660 nm) | 17 | `LED(17)` in app.py and focus_sweep.py |
-| Green LED bank (530 nm) | 27 | `LED(27)` in app.py and focus_sweep.py |
+| Red LED bank (660 nm) | 17 | `lights.LIGHTS` (dimmable, PWM 1 kHz) in app.py; `LED(17)` in focus_sweep.py |
+| Green LED bank (530 nm) | 27 | `lights.LIGHTS` (dimmable, PWM 1 kHz) in app.py; `LED(27)` in focus_sweep.py |
 | Stepper IN1-IN4 | 18, 23, 24, 25 | 4-wire half-step sequence, 4096 steps/rev, 2 ms per step (28BYJ-48 style via a driver board). Coils are switched off after each move. |
 | Camera | CSI | picamera2. Needs an autofocus module (focus scripts use `AfMode`, `LensPosition`, `autofocus_cycle`). |
 
-Capture sequence (`/capture`): both LEDs off, then for each angle: green on,
-wait `LED_SETTLE` (0.8 s), capture, off, then red the same way; rotate
-`4096 // angles` steps; after the last angle, rotate back to the start.
+Capture sequence (`/capture`): all lights off, then for each angle: green on,
+wait `LED_SETTLE` (0.8 s), capture, off; red the same way; then mixed (both on).
+If a blend is saved from the light lab (`capture_blend` in settings.json), each
+angle also gets `a<N>_blend.jpg` (light `blend`, levels JSON in `images.levels`),
+taken last so the three standard shots stay comparable with older runs. Then
+rotate `4096 // angles` steps; after the last angle, rotate back to the start.
 Resolution 1536x864. All hardware use is serialised by `hw_lock`.
 
 ## Data and config paths
@@ -59,6 +66,7 @@ web UI (focus, PIN) live in `~/solasuv/settings.json` via `settings.py`.
 |---|---|
 | `~/solasuv/solasuv.db` | SQLite DB (app.py, migrate.py) |
 | `~/solasuv/images/<egg_id>/<run_id>/a<angle>_<green\|red>.jpg` | Capture images. `run_id` is `YYYYMMDD_HHMMSS`. |
+| `~/solasuv/blends/<test_id>/s<seq>_a<angle>.jpg` and `..._map.jpg` | Light lab pictures and visibility maps (blendlab.py) |
 | `~/solasuv/focus/`, `~/solasuv/focus_diag/`, `~/solasuv/focus_window/` | Focus tool output |
 | `~/solasuv/settings.json` | Lens position, PIN hash, session key (settings.py) |
 | `~/solasuv/backups/solasuv_<YYYYMMDD_HHMMSS>.db` | Daily DB backups (backup.py) |
@@ -76,6 +84,12 @@ web UI (focus, PIN) live in `~/solasuv/settings.json` via `settings.py`.
   `migrate.add_label_tables()`. Labels from `/review`: developing, not_developing,
   unsure. Append-only; undo sets `undone_at`. The current label for a run is its
   newest row with `undone_at` NULL. Separate from `runs.human_call` and `outcomes`.
+- `blend_tests` (id PK, started_at, finished_at, egg_id, mode, step, angles, repeats,
+  planned, status, note, error) and `blend_shots` (test_id, seq, angle, rep, drift,
+  levels JSON, filename, map_filename, exposure/gain used and AE's pick, visible_pct,
+  exposed_pct, clipped_pct, dark_pct, clarity, contrast_pct, banding_pct, egg_found,
+  metrics JSON), created by `blendlab.add_lab_tables()`. Light lab only, not labels.
+- `images.levels` (TEXT, JSON) is set only on `blend` shots.
 
 Outcomes: hatched, dead-in-shell, quitter, infertile, contaminated.
 Human calls: developing, clear, dead, unsure (or blank).
@@ -107,7 +121,15 @@ position), Pi clock (set from the phone's time via `sudo -n date -s`), backups
 (back up now, download DB, CSV), PIN · `/login` · `POST /lock` ·
 `POST /focus` · `POST /clock` · `POST /backup` · `/backup.db` fresh checked DB copy ·
 `/img/<egg>/<run>/<file>` · `/export.csv` one row per image joined to egg, run,
-outcome and current swipe label.
+outcome and current swipe label (last column `light_levels`) ·
+`/lab` light lab: live feed, a slider per light (JSON `POST /lab/lights`,
+409 while the rig is busy; fixed white balance while any light is on, auto
+again when all off), presets, "keep total at 100 %", score this blend now,
+use this blend in captures, automatic test form (JS in `static/lab.js`) ·
+`POST /lab/start` · `/lab/status` JSON progress · `POST /lab/cancel` ·
+`/lab/test/<id>` best blend + map, bar chart (or heatmap for grid), ranked
+table, drift check · `/lab/img/<id>/<file>` · `POST /lab/use` save/clear the
+capture blend. Capture refuses while a light test runs.
 
 Rig safety in app.py: the saved `lens_position` is applied (AfMode Manual) at
 start and after every focus change. `clock_problem()` flags a clock before 2025
@@ -131,6 +153,8 @@ sudo apt install python3-picamera2 python3-flask python3-gpiozero python3-numpy 
 - focus_diag.py, focus_window.py: picamera2, libcamera, numpy
 - focus_check.py: numpy, Pillow
 - migrate.py, backup.py, settings.py: standard library only
+- lights.py: gpiozero (only for `Lights`); visibility.py: numpy, Pillow (scipy if present);
+  blendlab.py: both
 - train.py: numpy, Pillow, scikit-learn
 - train_cnn.py: train.py's packages plus torch + torchvision, which are not in apt for
   Bookworm: `python3 -m venv --system-site-packages ~/solasuv-ml` then
@@ -166,6 +190,12 @@ python3 migrate.py
 python3 train.py                  # or --target outcome, --no-day
 ~/solasuv-ml/bin/python train_cnn.py --check   # torch install + speed
 ~/solasuv-ml/bin/python train_cnn.py           # or --target outcome, --mode finetune, --force
+
+# visibility score of existing captures, averaged per light (no need to stop the app)
+python3 visibility.py ~/solasuv/images          # --map DIR saves where it can see
+
+# tests (fake camera, mock GPIO; fine on the Pi or a laptop)
+python3 -m unittest discover -s tests
 ```
 
 ## What breaks off the Pi
@@ -183,7 +213,7 @@ python3 train.py                  # or --target outcome, --no-day
   sudo for `date` (and `hwclock`, optional) for the `solasuv` user.
 - The daily backup thread only starts when app.py is run as a script (as the
   service does).
-- Portable: `migrate.py`, `train.py`, `train_cnn.py` and `focus_check.py` (they only need the
+- Portable: `migrate.py`, `train.py`, `train_cnn.py`, `visibility.py` and `focus_check.py` (they only need the
   `~/solasuv/...` folders to exist).
 - No hardcoded `/home/pi` paths anywhere; data paths use `~`.
 
@@ -193,3 +223,8 @@ python3 train.py                  # or --target outcome, --no-day
   things, not from watching traffic. Keep the rig on a private network.
 - Tested off the Pi with a stubbed camera only; autofocus and `date -s` need a
   check on the real rig.
+- Light lab, untested on the rig: PWM dimming through the LED drivers (the
+  driver's PWM input should take 1 kHz; lgpio software PWM has some jitter),
+  locking exposure via picamera2 controls, and whether the visibility
+  thresholds match what a person sees on real eggs (check with the maps).
+  A sweep's stripes column is the check for PWM flicker.
